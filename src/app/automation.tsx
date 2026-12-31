@@ -25,12 +25,16 @@ import { LOG_PURCHASE_HEADERS, LOG_PURCHASE_URL } from '@/lib/supabase';
 
 type Kind = 'message' | 'apple_pay';
 
+/** iOS 27 moved automations inside shortcuts, so finding the trigger differs. */
+type System = 'ios27' | 'older';
+
 export default function AutomationScreen() {
   const { mutate } = useData();
   const { data: key, loading } = useQuery((repo) => repo.getLoggingKey(), []);
   // Held only here. The server keeps a hash, so this is the one chance to copy it.
   const [secret, setSecret] = useState<string | null>(null);
   const [kind, setKind] = useState<Kind>('message');
+  const [system, setSystem] = useState<System>('ios27');
   const [busy, setBusy] = useState(false);
 
   async function createKey() {
@@ -132,30 +136,25 @@ export default function AutomationScreen() {
             </Card>
 
             <Card title="3. The automation">
-              <Step number={1}>
-                Open the Shortcuts app on your iPhone, go to Automation, and tap the + button.
-              </Step>
-              {kind === 'message' ? (
-                <>
-                  <Step number={2}>
-                    Choose Message. Under Message Contains, type a word your bank uses in every
-                    purchase text, like “purchase”, “spent” or “لدى”. Under Sender, add
-                    your bank if iOS lets you.
-                  </Step>
-                  <Step number={3}>Choose Run Immediately, then Next, then New Blank Automation.</Step>
-                </>
-              ) : (
-                <>
-                  <Step number={2}>
-                    Choose Transaction (some versions call it Wallet), and pick your cards. Leave the
-                    categories and merchants on Any.
-                  </Step>
-                  <Step number={3}>Choose Run Immediately, then Next, then New Blank Automation.</Step>
-                </>
-              )}
+              <View style={styles.wrap}>
+                <Chip
+                  label="iOS 27"
+                  selected={system === 'ios27'}
+                  onPress={() => setSystem('ios27')}
+                />
+                <Chip
+                  label="iOS 26 or older"
+                  selected={system === 'older'}
+                  onPress={() => setSystem('older')}
+                />
+              </View>
+              <ThemedText type="label" themeColor="textSecondary">
+                Your version is in the Settings app, under General, then About.
+              </ThemedText>
+              {system === 'ios27' ? <TriggerSteps kind={kind} /> : <OlderTriggerSteps kind={kind} />}
               <Step number={4}>
-                Add the action Get Contents of URL and paste this address in. Then open its details
-                and set Method to POST.
+                Add the action Get Contents of URL and paste this address in. Then tap its arrow to
+                show more, and set Method to POST.
               </Step>
               <CopyRow name="URL" value={LOG_PURCHASE_URL} />
               <Step number={5}>Under Headers, add one:</Step>
@@ -186,9 +185,25 @@ export default function AutomationScreen() {
                   />
                 </>
               )}
-              <Step number={7}>
-                Tap Done. After your next purchase, come back here to check that it arrived.
-              </Step>
+              {system === 'ios27' ? (
+                <>
+                  <Step number={7}>
+                    Tap the info button (ⓘ), then Privacy, and turn on Allow Running When Locked.
+                  </Step>
+                  <Step number={8}>
+                    Run the shortcut once yourself. If iOS asks for permission, choose Always Allow.
+                    This page should then say that it arrived empty, which means the connection
+                    works.
+                  </Step>
+                  <Step number={9}>
+                    After your next purchase, come back here to check that it arrived.
+                  </Step>
+                </>
+              ) : (
+                <Step number={7}>
+                  Tap Done. After your next purchase, come back here to check that it arrived.
+                </Step>
+              )}
             </Card>
 
             <Card title="What gets sent">
@@ -210,6 +225,56 @@ export default function AutomationScreen() {
         )}
       </ScrollView>
     </ThemedView>
+  );
+}
+
+/** Steps 1 to 3 on iOS 27, where the trigger is added inside the shortcut. */
+function TriggerSteps({ kind }: { kind: Kind }) {
+  return (
+    <>
+      <Step number={1}>
+        Open the Shortcuts app on your iPhone. Tap Library, then Automation, then the + button. If
+        it asks you to describe a shortcut, tap Edit.
+      </Step>
+      {kind === 'message' ? (
+        <Step number={2}>
+          Tap Automation and choose Message, under Communication. The Messages app has a list of its
+          own, but nothing in it can start a shortcut. Then tap Sender, change it to Message, and
+          type a word your bank uses in every purchase text, like “purchase”, “spent” or “لدى”.
+        </Step>
+      ) : (
+        <Step number={2}>
+          Tap Automation and choose Transaction, then pick your cards. Leave any categories and
+          merchants on Any.
+        </Step>
+      )}
+      <Step number={3}>
+        Tap the arrow beside it. Turn Automation on and Confirm Before Run off.
+      </Step>
+    </>
+  );
+}
+
+/** The same three steps up to iOS 26, where automations have a tab. */
+function OlderTriggerSteps({ kind }: { kind: Kind }) {
+  return (
+    <>
+      <Step number={1}>
+        Open the Shortcuts app on your iPhone, go to Automation, and tap the + button.
+      </Step>
+      {kind === 'message' ? (
+        <Step number={2}>
+          Choose Message. Under Message Contains, type a word your bank uses in every purchase text,
+          like “purchase”, “spent” or “لدى”. You can leave Sender empty.
+        </Step>
+      ) : (
+        <Step number={2}>
+          Choose Transaction (some versions call it Wallet), and pick your cards. Leave the
+          categories and merchants on Any.
+        </Step>
+      )}
+      <Step number={3}>Choose Run Immediately, then Next, then New Blank Automation.</Step>
+    </>
   );
 }
 
@@ -244,7 +309,7 @@ const RESULTS: Record<string, string> = {
   ignored_declined: 'It was a declined payment, so it was skipped.',
   ignored_incoming: 'It was money coming in, so it was skipped.',
   empty:
-    'It arrived empty. Check that Shortcut Input is inserted as a variable, not typed as words.',
+    'It arrived empty. If you ran the shortcut yourself, that’s expected and the connection works. If it was a real purchase, check that Shortcut Input is inserted as a variable, not typed as words.',
   too_many: 'More than 200 arrived in a day, so it was skipped.',
 };
 
