@@ -139,7 +139,7 @@ export default function AutomationScreen() {
                 <>
                   <Step number={2}>
                     Choose Message. Under Message Contains, type a word your bank uses in every
-                    purchase text, like “purchase”, “spent” or “من البطاقة”. Under Sender, add
+                    purchase text, like “purchase”, “spent” or “لدى”. Under Sender, add
                     your bank if iOS lets you.
                   </Step>
                   <Step number={3}>Choose Run Immediately, then Next, then New Blank Automation.</Step>

@@ -33,7 +33,8 @@ insert into samples values
   ('شراء بمبلغ 75.50 ريال لدى بنده بتاريخ 12/03/2026 الرصيد 1000 ريال', 7550, 'SAR', 'بنده'),
   ('تم خصم مبلغ ٢٥٠ جنيه من بطاقتك عند كارفور يوم 12/03', 25000, 'EGP', 'كارفور'),
   ('خصم QAR 27.50' || chr(10) || 'من البطاقة الائتمانية **1234 ' || chr(10) || 'لدى BURGER PLACE DOHA ' || chr(10) || 'الرصيد: QAR 1,000.00' || chr(10) || 'للإستفسار 12345678' || chr(10) || '01/02/26 19:53', 2750, 'QAR', 'BURGER PLACE DOHA'),
-  -- The same, with the direction marks a phone may keep.
+  ('تم خصم QAR 41.00' || chr(10) || 'من بطاقة ***1 لدى PRINT SHOP DOH من الحساب الجاري 123456***01' || chr(10) || 'الرصيد الجديد: 2,000.00 QAR' || chr(10) || 'في حال الشك في العملية يرجى الاتصال 12345678', 4100, 'QAR', 'PRINT SHOP DOH'),
+  -- The credit card's, with the direction marks a phone may keep.
   (chr(8207) || 'خصم ' || chr(8234) || 'QAR' || chr(8236) || ' 27.50' || chr(10) || 'لدى ' || chr(8206) || 'BURGER PLACE DOHA' || chr(8206) || chr(10) || 'الرصيد: ' || chr(8234) || 'QAR 1,000.00' || chr(8236), 2750, 'QAR', 'BURGER PLACE DOHA'),
   ('Your transaction at 14:32 for EUR 10,00 is complete', 1000, 'EUR', null),
   ('Thanks for shopping with us', null, null, null);
