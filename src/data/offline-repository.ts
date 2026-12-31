@@ -14,6 +14,7 @@
 
 import type { Outbox, PendingExpense } from '@/data/outbox';
 import type {
+  BalanceQuery,
   ContributionQuery,
   ExpenseQuery,
   IncomeQuery,
@@ -33,6 +34,7 @@ const REMEMBERED = new Set<keyof Repository>([
   'listExpenses',
   'listIncomes',
   'listContributions',
+  'listBalances',
   'monthFlow',
   'categoryTotals',
   'budgetProgress',
@@ -42,14 +44,15 @@ const REMEMBERED = new Set<keyof Repository>([
   'listRecurring',
 ]);
 
-type LedgerQuery = ExpenseQuery & IncomeQuery & ContributionQuery;
-type LedgerRead = 'listExpenses' | 'listIncomes' | 'listContributions';
+type LedgerQuery = ExpenseQuery & IncomeQuery & ContributionQuery & Partial<BalanceQuery>;
+type LedgerRead = 'listExpenses' | 'listIncomes' | 'listContributions' | 'listBalances';
 
 /** The lists Activity is made of: which field is the day, and which is searched. */
-const LEDGER: Record<LedgerRead, { day: string; text: string }> = {
+const LEDGER: Record<LedgerRead, { day: string; text?: string }> = {
   listExpenses: { day: 'spentOn', text: 'description' },
   listIncomes: { day: 'receivedOn', text: 'source' },
   listContributions: { day: 'movedOn', text: 'note' },
+  listBalances: { day: 'setOn' },
 };
 
 /** How long a read may take before the last answer is shown in its place. */
@@ -192,7 +195,7 @@ export function withOffline(
           (!query.budgetId || row.budgetId === query.budgetId) &&
           (!query.categoryId || row.categoryId === query.categoryId) &&
           (!query.goalId || row.goalId === query.goalId) &&
-          (!search || !!row[text]?.toLowerCase().includes(search))
+          (!search || !!(text && row[text]?.toLowerCase().includes(search)))
       )
       .slice(0, query.limit);
   }
@@ -305,13 +308,28 @@ export function withOffline(
         to,
       ]);
       const within = sum(({ input }) => input.spentOn >= from && input.spentOn <= to);
-      const before = sum(({ input }) => input.spentOn < from);
+      // Logged before the user stated their balance, so already part of it.
+      const { statedOn, statedAt } = flow;
+      const counted = ({ createdAt, input }: PendingExpense) =>
+        !!statedOn &&
+        !!statedAt &&
+        (input.spentOn < statedOn ||
+          (input.spentOn === statedOn && Date.parse(createdAt) <= Date.parse(statedAt)));
+
+      const openingMinor =
+        flow.openingMinor - sum((expense) => expense.input.spentOn < from && !counted(expense));
+      const outMinor = flow.outMinor + within;
+      const availableMinor =
+        flow.availableMinor -
+        sum((expense) => expense.input.spentOn <= to && !counted(expense));
       return {
         ...flow,
-        openingMinor: flow.openingMinor - before,
-        outMinor: flow.outMinor + within,
+        openingMinor,
+        outMinor,
         netMinor: flow.netMinor - within,
-        availableMinor: flow.availableMinor - before - within,
+        availableMinor,
+        adjustedMinor:
+          availableMinor - (openingMinor + flow.inMinor - outMinor - flow.savedMinor),
       };
     },
 

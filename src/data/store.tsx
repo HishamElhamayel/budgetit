@@ -399,6 +399,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         repo.listExpenses({ from, to }),
         repo.listIncomes({ from, to }),
         repo.listContributions({ from, to }),
+        repo.listBalances({ from, to }),
       ]).catch(() => {
         // Nobody is waiting on it. Activity reports its own failures.
       });

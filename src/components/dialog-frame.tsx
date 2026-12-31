@@ -72,12 +72,12 @@ export function DialogFrame({
       </Animated.View>
 
       <Animated.View
-        entering={FadeIn.duration(160)}
         role="dialog"
         aria-modal
         aria-label={title}
         style={[
           styles.dialog,
+          styles.fadeIn,
           { backgroundColor: theme.background, borderColor: theme.border },
         ]}>
         {title !== undefined ? (
@@ -144,6 +144,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     boxShadow: '0 24px 64px rgba(15, 17, 19, 0.22)',
   },
+  // Not `entering`: that keeps the dialog `visibility: hidden` until the fade
+  // starts, and a browser won't focus a hidden field, so every `autoFocus` in
+  // a form was silently lost.
+  fadeIn: {
+    animationName: { from: { opacity: 0 }, to: { opacity: 1 } },
+    animationDuration: 160,
+  } as object,
   titleBar: {
     flexDirection: 'row',
     alignItems: 'center',

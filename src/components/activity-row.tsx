@@ -29,7 +29,7 @@ import { formatMoney } from '@/lib/money';
 const ActionWidth = 96;
 
 /**
- * One line in the ledger, any of the three kinds, swipe-left to delete.
+ * One line in the ledger, any of the four kinds, swipe-left to delete.
  *
  * The leading disc carries the *category* — its icon on a wash of its colour —
  * which is the same identity the donut on Home draws, so a slice and the rows
@@ -68,15 +68,23 @@ export function ActivityRow({
 
   const isExpense = entry.kind === 'expense';
   const isContribution = entry.kind === 'contribution';
+  const isBalance = entry.kind === 'balance';
   // Money leaving the spendable pool: an expense, or a movement *into* a goal.
   // The one question the sign and the ink both answer.
-  const outward = isExpense || (isContribution && entry.direction === 'in');
+  const outward =
+    isExpense ||
+    (isContribution && entry.direction === 'in') ||
+    (isBalance && entry.changeMinor < 0);
+  // A stated balance shows what it changed; what it was set to is the title.
+  const shownMinor = isBalance ? Math.abs(entry.changeMinor) : entry.amountMinor;
 
   const title =
     entry.kind === 'expense'
       ? entry.description?.trim() || entry.categoryName || 'Expense'
       : entry.kind === 'income'
         ? entry.source?.trim() || 'Income'
+        : entry.kind === 'balance'
+          ? `Balance set to ${formatMoney(entry.amountMinor, currencyCode)}`
         : entry.note?.trim() || (entry.direction === 'in' ? 'Set aside' : 'Taken back out');
 
   const subtitle =
@@ -84,7 +92,9 @@ export function ActivityRow({
       ? [entry.budgetName, entry.categoryName].filter(Boolean).join(' · ')
       : entry.kind === 'income'
         ? entry.budgetName ?? 'Not assigned'
-        : entry.goalName;
+        : entry.kind === 'balance'
+          ? 'Not income or spending'
+          : entry.goalName;
 
   // Uncategorised expenses fall back to the budget's colour rather than to the
   // muted ink the donut uses for them: in a list, a grey row reads as disabled.
@@ -93,15 +103,25 @@ export function ActivityRow({
       ? slotColor(entry.categoryColorSlot ?? entry.budgetColorSlot, scheme)
       : entry.kind === 'income'
         ? ChartInk[scheme].good
-        : slotColor(entry.goalColorSlot, scheme);
+        : entry.kind === 'balance'
+          ? theme.textSecondary
+          : slotColor(entry.goalColorSlot, scheme);
 
-  const kindLabel = isExpense ? 'expense' : isContribution ? 'movement' : 'income';
+  const kindLabel = isExpense
+    ? 'expense'
+    : isContribution
+      ? 'movement'
+      : isBalance
+        ? 'balance change'
+        : 'income';
 
   async function confirmDelete() {
     const confirmed = await confirmDestructive(
       `Delete this ${kindLabel}?`,
       isContribution
         ? 'The money goes back to wherever it came from.'
+        : isBalance
+          ? 'Your balance goes back to being worked out from everything you logged.'
         : 'It will no longer count towards your totals.'
     );
 
@@ -116,6 +136,7 @@ export function ActivityRow({
     await mutate((repo) => {
       if (entry.kind === 'expense') return repo.deleteExpense(entry.id);
       if (entry.kind === 'income') return repo.deleteIncome(entry.id);
+      if (entry.kind === 'balance') return repo.deleteBalance(entry.id);
       return repo.deleteContribution(entry.id);
     });
   }
@@ -157,15 +178,17 @@ export function ActivityRow({
           the drag instead of being uncovered by it. */}
       <Pressable
         accessibilityRole="button"
-        onPress={() =>
+        onPress={() => {
+          // Nothing in it to edit. Setting the balance again is a new one.
+          if (entry.kind === 'balance') return void confirmDelete();
           router.push(
             entry.kind === 'expense'
               ? `/expense/${entry.id}`
               : entry.kind === 'income'
                 ? `/income/${entry.id}`
                 : `/contribution/${entry.id}`
-          )
-        }
+          );
+        }}
         // Fully opaque, always — hovered included, which is why hover swaps in
         // another solid colour rather than a tint. The delete panel is parked
         // behind this row rather than sliding in, so it is this background that
@@ -193,7 +216,11 @@ export function ActivityRow({
               }
               // Only income borrows an app-owned glyph. Expenses and
               // contributions both have one of the user's own to draw.
-              symbol={entry.kind === 'income' ? SystemSymbols.income : undefined}
+              symbol={
+                entry.kind === 'income' || entry.kind === 'balance'
+                  ? SystemSymbols[entry.kind]
+                  : undefined
+              }
               color={markColor}
             />
 
@@ -212,7 +239,7 @@ export function ActivityRow({
               type="label"
               style={[styles.amount, !outward && { color: ChartInk[scheme].good }]}>
               {outward ? '−' : '+'}
-              {formatMoney(entry.amountMinor, currencyCode)}
+              {formatMoney(shownMinor, currencyCode)}
             </ThemedText>
           </View>
         )}

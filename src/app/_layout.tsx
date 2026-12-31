@@ -129,6 +129,7 @@ function RootNavigator() {
         <Stack.Screen name="recurring/[id]" options={form('Recurring expense')} />
         <Stack.Screen name="create" options={form('Add something')} />
         <Stack.Screen name="currency" options={form('Currency')} />
+        <Stack.Screen name="balance" options={form('Change balance')} />
         {/* The whole account section is one modal with a stack of its own (see
             account/_layout.tsx). Registering its three screens directly here
             instead would push "Change email" onto *this* stack — a card sliding
@@ -195,6 +196,7 @@ const DIALOGS: Record<
   onboarding: { dismissible: false },
   create: {},
   currency: {},
+  balance: {},
   account: { ownHeader: true },
   'budget/[id]': {},
   'goal/[id]': {},

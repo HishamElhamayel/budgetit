@@ -13,7 +13,7 @@ import { useData, useQuery } from '@/data/store';
 import { useCaughtUp } from '@/hooks/use-caught-up';
 import { useTheme } from '@/hooks/use-theme';
 import { addDays, today } from '@/lib/date';
-import { missedDays } from '@/lib/suggestions';
+import { beenAway, missedDays } from '@/lib/suggestions';
 
 export function HomeNotices() {
   const router = useRouter();
@@ -25,6 +25,7 @@ export function HomeNotices() {
   const refused = unsent.filter((expense) => expense.error).length;
   const waiting = unsent.length - refused;
   const toReview = purchases.length + refused;
+  const away = beenAway(history, today(), through);
   const missed = missedDays(history, today(), through);
 
   return (
@@ -53,8 +54,20 @@ export function HomeNotices() {
         />
       )}
 
+      {/* Instead of catching up, not as well: nobody can fill in a month. */}
+      {away && (
+        <Notice
+          title="It's been a while"
+          detail="Enter what you have now and carry on from there."
+          action="Set balance"
+          onPress={() => router.push('/balance')}
+          onDismiss={() => markCaughtUp(addDays(today(), -1))}
+          dismissLabel="Dismiss, the balance is right"
+        />
+      )}
+
       {/* One quiet day is just a quiet day. */}
-      {missed.length >= 2 && (
+      {!away && missed.length >= 2 && (
         <Notice
           title={`Nothing logged on ${missed.length} of the last 7 days`}
           detail="Fill them in together, one day after another."
@@ -77,12 +90,14 @@ function Notice({
   action,
   onPress,
   onDismiss,
+  dismissLabel = 'Dismiss, nothing was spent',
 }: {
   title: string;
   detail: string;
   action?: string;
   onPress?: () => void;
   onDismiss?: () => void;
+  dismissLabel?: string;
 }) {
   const theme = useTheme();
   return (
@@ -100,7 +115,7 @@ function Notice({
       {onDismiss && (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Dismiss, nothing was spent"
+          accessibilityLabel={dismissLabel}
           onPress={onDismiss}
           style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
           <ThemedText type="label" themeColor="textSecondary">

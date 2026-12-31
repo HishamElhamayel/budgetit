@@ -67,6 +67,7 @@ type Period = ActivityPeriod;
 function entryDay(entry: ActivityEntry): string {
   if (entry.kind === 'expense') return entry.spentOn;
   if (entry.kind === 'income') return entry.receivedOn;
+  if (entry.kind === 'balance') return entry.setOn;
   return entry.movedOn;
 }
 
@@ -82,6 +83,7 @@ function entryDay(entry: ActivityEntry): string {
 function entryEffect(entry: ActivityEntry): number {
   if (entry.kind === 'income') return entry.amountMinor;
   if (entry.kind === 'expense') return -entry.amountMinor;
+  if (entry.kind === 'balance') return entry.changeMinor;
   return entry.direction === 'in' ? -entry.amountMinor : entry.amountMinor;
 }
 
@@ -134,6 +136,7 @@ export default function ActivityScreen() {
   const expenses = activity?.expenses;
   const incomes = activity?.incomes;
   const contributions = activity?.contributions;
+  const balances = activity?.balances;
 
   const entries = useMemo<ActivityEntry[]>(() => {
     const merged: ActivityEntry[] = [
@@ -143,6 +146,7 @@ export default function ActivityScreen() {
         kind: 'contribution' as const,
         ...contribution,
       })),
+      ...(balances ?? []).map((balance) => ({ kind: 'balance' as const, ...balance })),
     ];
 
     // Newest first, with `createdAt` breaking ties so two entries on the same
@@ -151,7 +155,7 @@ export default function ActivityScreen() {
       const byDay = entryDay(b).localeCompare(entryDay(a));
       return byDay !== 0 ? byDay : b.createdAt.localeCompare(a.createdAt);
     });
-  }, [expenses, incomes, contributions]);
+  }, [expenses, incomes, contributions, balances]);
 
   const sections = useMemo(() => groupByDay(entries), [entries]);
 

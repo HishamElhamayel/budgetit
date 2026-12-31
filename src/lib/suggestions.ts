@@ -12,6 +12,9 @@ const VOTES = 10;
 const HABIT_DAYS = 60;
 /** How far back catching up is offered. Beyond a week nobody remembers. */
 const CATCH_UP_DAYS = 7;
+/** This long with next to nothing logged counts as having been away. */
+const AWAY_DAYS = 14;
+const AWAY_LOGGED_DAYS = 2;
 
 /**
  * The budget a category is usually paid from.
@@ -89,6 +92,28 @@ export function frequentExpenses(
     .filter((entry) => entry.count >= 2)
     .sort((a, b) => b.count - a.count)
     .slice(0, limit);
+}
+
+/**
+ * Whether the user has mostly stopped logging, long enough that filling in the
+ * days is no longer realistic and the balance can't be trusted.
+ *
+ * Judged on how many of the last days have anything, not on the latest entry: a
+ * recurring expense posts itself as the app opens, and would make someone who
+ * has been gone for a month look like they were here yesterday.
+ */
+export function beenAway(
+  history: HistoryEntry[],
+  day: string,
+  caughtUpThrough: string | null
+): boolean {
+  const since = addDays(day, -AWAY_DAYS);
+  if (caughtUpThrough && caughtUpThrough >= since) return false;
+  if (!history.some((entry) => entry.spentOn < since)) return false;
+  const logged = new Set(
+    history.map((entry) => entry.spentOn).filter((entry) => entry >= since && entry < day)
+  );
+  return logged.size <= AWAY_LOGGED_DAYS;
 }
 
 /**

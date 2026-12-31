@@ -206,11 +206,33 @@ export interface MonthFlow {
    */
   openingMinor: number;
   /**
-   * `openingMinor + inMinor - outMinor - savedMinor`. The running balance, and
+   * How far the balance was moved by the user stating what they really have —
+   * see {@link BalanceStatement}. Zero in a period where they never did.
+   */
+  adjustedMinor: number;
+  /** The last statement by the end of the period, which entries before it are part of. */
+  statedOn: string | null;
+  statedAt: string | null;
+  /**
+   * `openingMinor + inMinor - outMinor - savedMinor + adjustedMinor`. The running balance, and
    * specifically the *spendable* one — money sitting in a goal is money the
    * user has decided they do not have.
    */
   availableMinor: number;
+}
+
+/**
+ * The user saying "this is what I have", after which the balance counts from
+ * there. Neither income nor spending, so it appears in no total but the balance.
+ */
+export interface BalanceStatement {
+  id: string;
+  amountMinor: number;
+  /** What it did to the balance: the amount, less what the app had it at. */
+  changeMinor: number;
+  /** Local calendar day, `YYYY-MM-DD`. */
+  setOn: string;
+  createdAt: string;
 }
 
 /** An expense joined with the display fields of its budget and category. */
@@ -241,7 +263,8 @@ export interface ExpenseDetail extends Expense {
 export type ActivityEntry =
   | ({ kind: 'expense' } & ExpenseDetail)
   | ({ kind: 'income' } & IncomeDetail)
-  | ({ kind: 'contribution' } & ContributionDetail);
+  | ({ kind: 'contribution' } & ContributionDetail)
+  | ({ kind: 'balance' } & BalanceStatement);
 
 /** One slice of the "where did it go" donut. */
 export interface CategoryTotal {

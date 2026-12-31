@@ -25,7 +25,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Repository } from '@/data/repository';
 import { readWithRetries, useData } from '@/data/store';
-import type { ContributionDetail, ExpenseDetail, IncomeDetail } from '@/db/types';
+import type {
+  BalanceStatement,
+  ContributionDetail,
+  ExpenseDetail,
+  IncomeDetail,
+} from '@/db/types';
 import { addDays, addPeriods, periodRange, today } from '@/lib/date';
 
 export type ActivityPeriod = 'day' | 'period';
@@ -57,6 +62,7 @@ export interface ActivityWindow {
   expenses: ExpenseDetail[];
   incomes: IncomeDetail[];
   contributions: ContributionDetail[];
+  balances: BalanceStatement[];
 }
 
 /**
@@ -304,7 +310,7 @@ async function read(
   // rows already known to be irrelevant. Income has no category — not "an
   // uncategorised one", none at all — and a contribution has neither a budget
   // nor a category, so a goal filter is the only one it can answer.
-  const [expenses, incomes, contributions] = await Promise.all([
+  const [expenses, incomes, contributions, balances] = await Promise.all([
     filter?.kind === 'goal'
       ? Promise.resolve([])
       : repo.listExpenses({
@@ -321,9 +327,12 @@ async function read(
           ...bounds,
           goalId: filter?.kind === 'goal' ? filter.id : undefined,
         }),
+    // A statement is about the whole balance, so no filter can match one, and
+    // there is no text in it to search.
+    filter || search ? Promise.resolve([]) : repo.listBalances(range),
   ]);
 
-  return { expenses, incomes, contributions };
+  return { expenses, incomes, contributions, balances };
 }
 
 /** Oldest insertion first, which is also least-recently-fetched. */

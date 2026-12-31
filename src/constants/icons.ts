@@ -120,6 +120,7 @@ export const IconGroups: IconGroup[] = [
  */
 export const SystemSymbols = {
   income: { ios: 'arrow.down', android: 'arrow_downward', web: 'arrow_downward' },
+  balance: { ios: 'equal', android: 'equal', web: 'equal' },
 } as const;
 
 const BY_KEY = new Map<string, IconSpec>(

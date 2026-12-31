@@ -9,6 +9,7 @@
  */
 
 import type {
+  BalanceStatement,
   Budget,
   BudgetCycle,
   BudgetProgress,
@@ -142,6 +143,12 @@ export interface ContributionQuery {
   limit?: number;
 }
 
+export interface BalanceQuery {
+  /** Inclusive `YYYY-MM-DD` bounds. */
+  from: string;
+  to: string;
+}
+
 /** What the daily reminder needs to write a body worth reading. */
 export interface DaySummary {
   dayKey: string;
@@ -213,6 +220,15 @@ export interface Repository {
    * day range — plus the balance carried in from everything before `from`.
    */
   monthFlow(from: string, to: string): Promise<MonthFlow>;
+
+  /**
+   * State what is available to spend right now. The balance counts from here on;
+   * everything already logged stays as it is. Resolves to the statement's id.
+   */
+  setBalance(amountMinor: number, onDay: string): Promise<string>;
+  listBalances(query: BalanceQuery): Promise<BalanceStatement[]>;
+  /** Undo a statement: the balance goes back to being worked out without it. */
+  deleteBalance(id: string): Promise<void>;
 
   /** Spend by category for the donut, largest first. */
   categoryTotals(query: ExpenseQuery): Promise<CategoryTotal[]>;

@@ -24,7 +24,7 @@
 
 import { Redirect, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BudgetTabStrip } from '@/components/budget-tab-strip';
@@ -193,7 +193,24 @@ export default function HomeScreen() {
       {!!flow?.savedMinor && (
         <SetAsideLine minor={flow.savedMinor} currencyCode={currencyCode} bare={wide} />
       )}
+      {!!flow?.adjustedMinor && (
+        <AdjustedLine minor={flow.adjustedMinor} currencyCode={currencyCode} bare={wide} />
+      )}
     </>
+  );
+
+  // Only on the present. "What I have" is a fact about now.
+  const changeBalance = atPresent && (
+    <Pressable
+      onPress={() => router.push('/balance')}
+      accessibilityRole="button"
+      accessibilityLabel="Change balance"
+      hitSlop={14}
+      style={({ pressed }) => pressed && styles.pressed}>
+      <ThemedText type="label" themeColor="accentInk">
+        Change
+      </ThemedText>
+    </Pressable>
   );
 
   const donutCard = (
@@ -274,9 +291,12 @@ export default function HomeScreen() {
             allowed to be as loud as it gets.
           */}
           <View style={styles.hero}>
-            <ThemedText type="label" themeColor="textSecondary">
-              Left to spend
-            </ThemedText>
+            <View style={styles.heroLabel}>
+              <ThemedText type="label" themeColor="textSecondary">
+                Left to spend
+              </ThemedText>
+              {changeBalance}
+            </View>
             <HeroFigure minor={flow?.availableMinor} currencyCode={currencyCode} />
             <View style={styles.heroFlow}>
               <HeroStat label="In" minor={flow?.inMinor} currencyCode={currencyCode} />
@@ -343,6 +363,7 @@ export default function HomeScreen() {
                 currencyCode={currencyCode}
                 signed
                 lead
+                action={changeBalance}
               />
               <View style={styles.flowRow}>
                 <FlowStat label="In" minor={flow?.inMinor} currencyCode={currencyCode} />
@@ -425,6 +446,7 @@ function FlowStat({
   currencyCode,
   signed = false,
   lead = false,
+  action,
 }: {
   label: string;
   minor?: number;
@@ -432,6 +454,8 @@ function FlowStat({
   signed?: boolean;
   /** The figure the card is about, at the larger size. */
   lead?: boolean;
+  /** Sits across from the label. */
+  action?: React.ReactNode;
 }) {
   const scheme = useScheme();
   const ink = ChartInk[scheme];
@@ -455,10 +479,17 @@ function FlowStat({
 
   return (
     <View style={styles.flowStat}>
-      <ThemedText type="label" themeColor="textSecondary">
-        {label}
-      </ThemedText>
+      <View style={styles.flowLabel}>
+        <ThemedText type="label" themeColor="textSecondary">
+          {label}
+        </ThemedText>
+        {action}
+      </View>
       <ThemedText
+        // A new element once the figure is known. The static HTML was sized with
+        // no window to measure, and hydration keeps its styles, which left the
+        // balance tiny after every refresh.
+        key={minor === undefined ? 'unknown' : 'known'}
         type="figure"
         numberOfLines={1}
         adjustsFontSizeToFit
@@ -550,7 +581,44 @@ function SetAsideLine({
   );
 }
 
+/**
+ * How far the balance moved when the user said what they really had, so that the
+ * figures above still add up to it.
+ */
+function AdjustedLine({
+  minor,
+  currencyCode,
+  bare = false,
+}: {
+  minor: number;
+  currencyCode: string;
+  bare?: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={bare ? undefined : [styles.carried, { borderTopColor: theme.border }]}>
+      <ThemedText type="label" themeColor="textSecondary">
+        {minor > 0 ? '+' : ''}
+        {formatMoney(minor, currencyCode)} when you changed your balance
+      </ThemedText>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  heroLabel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+  },
+  flowLabel: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  pressed: {
+    opacity: 0.6,
+  },
   root: {
     flex: 1,
   },

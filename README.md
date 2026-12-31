@@ -174,6 +174,8 @@ Contributions appear in Activity alongside expenses and income. Without a row fo
 
 A month's "Left" is `carried in + in − out − set aside`, not `in − out`: what was left in July is still yours in August. The carried figure is **derived on every read, never stored** — expenses can be logged into a month that has already closed, and a snapshot taken at the boundary would go stale the moment one arrived. Summing the history instead means a receipt entered late corrects every month after it. Deficits roll forward too, for the same reason surpluses do.
 
+That makes the balance only as good as the logging, so after a gap you can just say what you have: **Change**, beside "Left to spend" on Home. When there has been little logged for two weeks, Home offers it by itself in place of catch-up. It is stored in `balances` as a statement ("at this moment I had X"), and the sum restarts there. Whatever was logged before it stays in its own month and budgets but no longer moves the balance; whatever is logged after it does. The difference is neither income nor spending. Each one appears in Activity, where deleting it puts the old figure back. `supabase/tests/set_balance.sql` covers the rules.
+
 ## Scripts
 
 | Command | Does |

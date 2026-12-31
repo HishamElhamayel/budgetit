@@ -49,6 +49,7 @@ import type {
 import { DefaultGoalIcon } from '@/constants/icons';
 import { newId, nowIso } from '@/db/ids';
 import type {
+  BalanceStatement,
   Budget,
   BudgetCycle,
   BudgetProgress,
@@ -225,7 +226,18 @@ interface RecurringRow {
 }
 
 /** The one row returned by the `month_flow` RPC. */
+interface BalanceRow {
+  id: string;
+  amount_minor: number | string;
+  change_minor: number | string;
+  set_on: string;
+  created_at: string;
+}
+
 interface MonthFlowRow {
+  adjusted_minor: number | string;
+  stated_on: string | null;
+  stated_at: string | null;
   opening_minor: number | string;
   in_minor: number | string;
   out_minor: number | string;
@@ -562,7 +574,14 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
   }
 
   async function softDelete(
-    table: 'budgets' | 'categories' | 'expenses' | 'incomes' | 'goal_contributions' | 'recurring_expenses',
+    table:
+      | 'balances'
+      | 'budgets'
+      | 'categories'
+      | 'expenses'
+      | 'incomes'
+      | 'goal_contributions'
+      | 'recurring_expenses',
     id: string
   ): Promise<void> {
     const timestamp = nowIso();
@@ -1102,6 +1121,7 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
       const inMinor = minor(row.in_minor);
       const outMinor = minor(row.out_minor);
       const savedMinor = minor(row.saved_minor);
+      const adjustedMinor = minor(row.adjusted_minor);
 
       return {
         inMinor,
@@ -1115,8 +1135,46 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
         // Savings *are* subtracted here, because this one answers "how much can
         // I spend" — and money in the car fund is money the user has already
         // decided they cannot.
-        availableMinor: openingMinor + inMinor - outMinor - savedMinor,
+        availableMinor: openingMinor + inMinor - outMinor - savedMinor + adjustedMinor,
+        adjustedMinor,
+        statedOn: row.stated_on,
+        statedAt: row.stated_at,
       };
+    },
+
+    async setBalance(amountMinor, onDay) {
+      const id = newId();
+      const timestamp = nowIso();
+      const { error } = await client.from('balances').insert({
+        id,
+        user_id: userId,
+        amount_minor: amountMinor,
+        set_on: onDay,
+        // This device's clock, as on an expense, because the two are compared.
+        created_at: timestamp,
+        updated_at: timestamp,
+      });
+      if (error) throw fail(error);
+      return id;
+    },
+
+    async listBalances({ from, to }): Promise<BalanceStatement[]> {
+      const rows = unwrap(
+        await client
+          .rpc('list_balances', { from_day: from, to_day: to })
+          .returns<BalanceRow[]>()
+      ) as BalanceRow[];
+      return rows.map((row) => ({
+        id: row.id,
+        amountMinor: minor(row.amount_minor),
+        changeMinor: minor(row.change_minor),
+        setOn: row.set_on,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async deleteBalance(id) {
+      await softDelete('balances', id);
     },
 
     async categoryTotals(query) {
