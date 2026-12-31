@@ -63,7 +63,7 @@ export default function AppTabs() {
 
   return (
     <Tabs>
-      <TabSlot />
+      <TabSlot style={styles.slot} />
       <TabList asChild>
         <TabBar>
           <TabTrigger name="index" href="/" asChild>
@@ -259,6 +259,14 @@ const styles = StyleSheet.create({
   wideRoot: {
     flex: 1,
     flexDirection: 'row',
+  },
+  // TabSlot won't shrink by default, so it grows to the height of its content.
+  // The page itself can't scroll, which leaves anything below the fold out of
+  // reach. Held to the screen, each tab's own ScrollView does the scrolling.
+  slot: {
+    flexBasis: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   wideSlot: {
     flex: 1,
