@@ -89,8 +89,8 @@ export default function AppTabs() {
  * thing and the tabs are not — but here it is labelled, because a sidebar has
  * the room a phone doesn't and an unlabelled `+` is a guess.
  *
- * Expenses aren't behind it: on wide Home the entry panel is always open, so
- * Add is for the four things that change what an expense can be filed under.
+ * It logs an expense, from whichever tab is open. Home also has the entry panel,
+ * always open, so there it is the long way round.
  */
 function Sidebar({ children }: { children?: React.ReactNode }) {
   const theme = useTheme();
@@ -105,9 +105,9 @@ function Sidebar({ children }: { children?: React.ReactNode }) {
       <View style={styles.sidebarNav}>{children}</View>
 
       <Pressable
-        onPress={() => router.push('/create')}
+        onPress={() => router.push('/add')}
         accessibilityRole="button"
-        accessibilityLabel="Add income, budget, goal or category"
+        accessibilityLabel="Add expense"
         style={({ pressed, hovered, focused }: PressableState) => [
           styles.sidebarAdd,
           { backgroundColor: theme.accent, opacity: pressed ? 0.85 : hovered ? 0.92 : 1 },
@@ -178,9 +178,9 @@ function TabBar({ children }: { children?: React.ReactNode }) {
             56pt box and the radius were all silently dropped and what reached
             the screen was a bare white glyph on a white bar. */}
         <Pressable
-          onPress={() => router.push('/create')}
+          onPress={() => router.push('/add')}
           accessibilityRole="button"
-          accessibilityLabel="Add income, budget, goal or category"
+          accessibilityLabel="Add expense"
           style={({ pressed }) => [
             styles.addButton,
             { backgroundColor: theme.accent, opacity: pressed ? 0.85 : 1 },

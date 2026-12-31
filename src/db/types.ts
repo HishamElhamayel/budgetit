@@ -300,3 +300,57 @@ export interface Preferences {
    */
   periodStartDay: number;
 }
+
+/** Why an automatically captured purchase is waiting for the user. */
+export type PurchaseReason = 'new_merchant' | 'unreadable' | 'other_currency' | 'maybe_duplicate';
+
+/**
+ * A purchase the phone reported that hasn't become an expense yet.
+ *
+ * Written by the `log_purchase` function, never by the app — see the
+ * automatic_logging migration.
+ */
+export interface CapturedPurchase {
+  id: string;
+  /** Null when no amount could be read. The user supplies it. */
+  amountMinor: number | null;
+  merchant: string | null;
+  /** The currency the message named, or null if it named none. */
+  currencyCode: string | null;
+  /** The original message, kept only while it waits. */
+  rawText: string | null;
+  spentOn: string;
+  reason: PurchaseReason | null;
+  createdAt: string;
+}
+
+/** The state of the user's shortcut key. The key itself is never readable. */
+export interface LoggingKey {
+  createdAt: string;
+  lastUsedAt: string | null;
+  /** What `log_purchase` answered last, e.g. `filed` or `ignored_code`. */
+  lastResult: string | null;
+}
+
+/** An expense that logs itself on a schedule. */
+export interface RecurringExpense {
+  id: string;
+  budgetId: string;
+  categoryId: string | null;
+  amountMinor: number;
+  description: string | null;
+  cycle: BudgetCycle;
+  /** `YYYY-MM-DD` it is next due. */
+  nextOn: string;
+}
+
+/** The bare facts of a past expense, for working out what the next one will be. */
+export interface HistoryEntry {
+  id: string;
+  budgetId: string;
+  categoryId: string | null;
+  amountMinor: number;
+  description: string | null;
+  spentOn: string;
+  createdAt: string;
+}

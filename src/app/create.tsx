@@ -1,5 +1,5 @@
 /**
- * The "what do you want to add?" sheet behind the `+` on Home.
+ * Everything addable that isn't an expense, reached from the foot of the add sheet.
  *
  * Exists because four creatable things — income, budget, goal, category — are
  * too many to hang off a single icon without asking. Each row states what the

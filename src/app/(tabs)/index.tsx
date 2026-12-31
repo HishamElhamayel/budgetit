@@ -1,21 +1,16 @@
 /**
- * Home — greeting, the amount hero, then the charts it feeds.
+ * Home — what's left, and where the rest went.
  *
- * The loop this screen exists to close: type an amount at the top, and the
- * charts below redraw before you've put the phone down. That works without any
- * explicit wiring because every chart reads through `useQuery`, which re-runs
- * on each mutation (see data/store.tsx).
+ * Logging doesn't happen here on a phone. It has the orange button, which opens
+ * the same pad from every tab, so this screen can lead with the answer instead
+ * of a form. On a wide window there is room for both, and the pad stays open
+ * down the right-hand side.
  *
- * Everything below the form is one window on that data, and the window steps:
- * the period the charts cover is state here rather than always being the
- * current one. Two things follow from that and are worth keeping true.
- *
- * The form stays fixed to the present while the charts move. It is an input,
- * not a view — logging into July because you happened to be *looking* at July
- * would be the screen deciding a date the user never chose. It has its own date
- * chips for that. The window follows the entry instead: submit something that
- * lands outside what's on screen and the charts step to meet it, so the loop
- * above still closes wherever the user had wandered to.
+ * Everything below the period stepper is one window on the data, and the window
+ * steps: the period the charts cover is state here rather than always being the
+ * current one. Logging always means today, whatever the window shows; if the
+ * entry lands outside it, the window steps to meet it, so the effect of what was
+ * just logged is always visible.
  *
  * And the past is not the present with older numbers in it. "3 days left" is a
  * fact about now, so the bars drop it once the window is historical rather than
@@ -29,14 +24,15 @@
 
 import { Redirect, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BudgetTabStrip } from '@/components/budget-tab-strip';
 import { BudgetBars } from '@/components/charts/budget-bars';
 import { DonutChart } from '@/components/charts/donut-chart';
 import { GoalBars } from '@/components/charts/goal-bars';
-import { ExpenseForm } from '@/components/expense-form';
+import { EntryPad } from '@/components/entry-pad';
+import { HomeNotices } from '@/components/home-notices';
 import { PeriodNav } from '@/components/period-nav';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -45,6 +41,7 @@ import { ChartInk } from '@/constants/palette';
 import { BottomTabInset, EntryPanelWidth, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useData, useQuery } from '@/data/store';
 import { useIsWide } from '@/hooks/use-is-wide';
+import { useLogExpense } from '@/hooks/use-log-expense';
 import { useScheme } from '@/hooks/use-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -61,13 +58,14 @@ export default function HomeScreen() {
   const router = useRouter();
   const wide = useIsWide();
   const theme = useTheme();
-  const scheme = useScheme();
-  const { budgets, categories, goals, preferences, profile, ready, mutate } = useData();
+  const { budgets, goals, preferences, profile, ready } = useData();
+  const logExpense = useLogExpense();
   const [selectedBudgetId, setSelectedBudgetId] = useState<string | null>(null);
   // Any day inside the window being looked at, not the window itself: a start
   // day of the 31st makes periods different lengths, so a day is the only
-  // anchor that survives being stepped through them.
-  const [anchor, setAnchor] = useState(today());
+  // anchor that survives being stepped through them. Null is "now", kept as
+  // null so that a page left open overnight moves on with the calendar.
+  const [picked, setAnchor] = useState<string | null>(null);
 
   // Null for accounts that predate the name being asked for, which is what the
   // greeting line is conditional on — a "Good evening," with nothing after it
@@ -75,6 +73,7 @@ export default function HomeScreen() {
   const name = greetingName(profile?.fullName);
 
   const day = today();
+  const anchor = picked ?? day;
   const startDay = preferences.periodStartDay;
   // The user's pay cycle, not the calendar's. Everything on this screen spans
   // the same window as the budget bars below it, so "left" and "spent" are
@@ -153,28 +152,10 @@ export default function HomeScreen() {
     />
   );
 
-  const expenseForm = (
-    <ExpenseForm
-      budgets={budgets}
-      categories={categories}
-      activeBudgetId={selectedBudgetId ?? budgets[0]?.id ?? null}
-      onSubmit={async (input) => {
-        await mutate((repo) => repo.createExpense(input));
-        // Step to whatever was just logged if it landed outside the window on
-        // screen — a backdated entry otherwise saves to silence, with every
-        // chart under it unmoved.
-        if (input.spentOn < periodStart || input.spentOn > periodEnd) {
-          setAnchor(input.spentOn);
-        }
-      }}
-    />
-  );
-
   // Everything below this answers for the window it names — and the window
   // moves.
   const periodNav = (
     <PeriodNav
-      style={wide ? undefined : styles.periodNav}
       align={wide ? 'start' : 'center'}
       label={formatPeriodLabel(periodStart, periodEnd)}
       onPrev={() => setAnchor(addPeriods(anchor, startDay, -1))}
@@ -184,7 +165,7 @@ export default function HomeScreen() {
           ? undefined
           : {
               label: calendarMonths ? 'This month' : 'Now',
-              onPress: () => setAnchor(day),
+              onPress: () => setAnchor(null),
             }
       }
     />
@@ -285,6 +266,8 @@ export default function HomeScreen() {
             {periodNav}
           </View>
 
+          <HomeNotices />
+
           {/*
             "Left" sits on the page rather than in a card: it is the answer the
             whole screen exists to give, and the one place the figure type is
@@ -294,18 +277,10 @@ export default function HomeScreen() {
             <ThemedText type="label" themeColor="textSecondary">
               Left to spend
             </ThemedText>
-            <ThemedText
-              type="display"
-              style={[
-                styles.heroFigure,
-                (flow?.availableMinor ?? 0) < 0 && { color: ChartInk[scheme].critical },
-              ]}
-              tabular>
-              {signedMoney(flow?.availableMinor ?? 0, currencyCode)}
-            </ThemedText>
+            <HeroFigure minor={flow?.availableMinor} currencyCode={currencyCode} />
             <View style={styles.heroFlow}>
-              <HeroStat label="In" minor={flow?.inMinor ?? 0} currencyCode={currencyCode} />
-              <HeroStat label="Out" minor={flow?.outMinor ?? 0} currencyCode={currencyCode} />
+              <HeroStat label="In" minor={flow?.inMinor} currencyCode={currencyCode} />
+              <HeroStat label="Out" minor={flow?.outMinor} currencyCode={currencyCode} />
             </View>
             {flowNotes}
           </View>
@@ -327,7 +302,15 @@ export default function HomeScreen() {
           ]}>
           <ScrollView contentContainerStyle={styles.entryPanelContent} keyboardShouldPersistTaps="handled">
             <ThemedText type="title">What did you spend?</ThemedText>
-            {expenseForm}
+            <EntryPad
+              budgetHint={selectedBudgetId}
+              onLog={(input) => {
+                logExpense(input);
+                if (input.spentOn < periodStart || input.spentOn > periodEnd) {
+                  setAnchor(input.spentOn);
+                }
+              }}
+            />
           </ScrollView>
         </View>
       </ThemedView>
@@ -337,54 +320,47 @@ export default function HomeScreen() {
   return (
     <ThemedView style={styles.root}>
       <SafeAreaView style={styles.safeArea} edges={['top']}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.flex}>
-          <ScrollView
-            style={styles.flex}
-            contentContainerStyle={styles.content}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag">
-            <View style={styles.header}>
-              {greeting}
-              <ThemedText type="title">What did you spend?</ThemedText>
-            </View>
+        <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
+          <View style={styles.header}>
+            {greeting}
+            {periodNav}
+          </View>
 
-            {budgetStrip}
+          <View style={styles.body}>
+            <HomeNotices />
 
-            <View style={styles.body}>
-              <Card>{expenseForm}</Card>
+            <Card>
+              {/*
+                "Left", not "Net": what's on the card is the running balance,
+                so a month where nothing came in still shows the surplus that
+                rolled in from the last one rather than a bare minus figure.
+                It leads on its own line — the same answer the wide hero
+                gives, and three wide figures can't share a phone's width.
+              */}
+              <FlowStat
+                label="Left to spend"
+                minor={flow?.availableMinor}
+                currencyCode={currencyCode}
+                signed
+                lead
+              />
+              <View style={styles.flowRow}>
+                <FlowStat label="In" minor={flow?.inMinor} currencyCode={currencyCode} />
+                <FlowStat label="Out" minor={flow?.outMinor} currencyCode={currencyCode} />
+              </View>
+              {flowNotes}
+            </Card>
 
-              {periodNav}
+          </View>
 
-              <Card>
-                {/*
-                  "Left", not "Net": what's on the card is the running balance,
-                  so a month where nothing came in still shows the surplus that
-                  rolled in from the last one rather than a bare minus figure.
-                  It leads on its own line — the same answer the wide hero
-                  gives, and three wide figures can't share a phone's width.
-                */}
-                <FlowStat
-                  label="Left to spend"
-                  minor={flow?.availableMinor ?? 0}
-                  currencyCode={currencyCode}
-                  signed
-                  lead
-                />
-                <View style={styles.flowRow}>
-                  <FlowStat label="In" minor={flow?.inMinor ?? 0} currencyCode={currencyCode} />
-                  <FlowStat label="Out" minor={flow?.outMinor ?? 0} currencyCode={currencyCode} />
-                </View>
-                {flowNotes}
-              </Card>
+          {budgetStrip}
 
-              {donutCard}
-              {budgetsCard}
-              {goalsCard}
-            </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+          <View style={styles.body}>
+            {budgetsCard}
+            {donutCard}
+            {goalsCard}
+          </View>
+        </ScrollView>
       </SafeAreaView>
     </ThemedView>
   );
@@ -395,15 +371,43 @@ function signedMoney(minor: number, currencyCode: string): string {
   return `${minor > 0 ? '+' : ''}${formatMoney(minor, currencyCode)}`;
 }
 
+/** Average width of a character in the wide figure type, as a share of its size. */
+const WIDE_ADVANCE = 0.7;
+const HERO_SIZE = 68;
+
+/** What's left, as large as its column allows: longer amounts step down, not wrap. */
+function HeroFigure({ minor, currencyCode }: { minor?: number; currencyCode: string }) {
+  const scheme = useScheme();
+  const [room, setRoom] = useState(0);
+  const text = minor === undefined ? '—' : signedMoney(minor, currencyCode);
+  const fitted = room ? Math.floor(room / (text.length * WIDE_ADVANCE)) : HERO_SIZE;
+
+  return (
+    <View onLayout={(event) => setRoom(event.nativeEvent.layout.width)}>
+      <ThemedText
+        type="display"
+        numberOfLines={1}
+        style={[
+          styles.heroFigure,
+          { fontSize: Math.min(HERO_SIZE, fitted) },
+          (minor ?? 0) < 0 && { color: ChartInk[scheme].critical },
+        ]}
+        tabular>
+        {text}
+      </ThemedText>
+    </View>
+  );
+}
+
 /** In or Out under the wide hero. Unsigned and uncoloured: both are positive by definition. */
-function HeroStat({ label, minor, currencyCode }: { label: string; minor: number; currencyCode: string }) {
+function HeroStat({ label, minor, currencyCode }: { label: string; minor?: number; currencyCode: string }) {
   return (
     <View style={styles.heroStat}>
       <ThemedText type="label" themeColor="textSecondary">
         {label}
       </ThemedText>
       <ThemedText type="figure" tabular>
-        {formatMoney(minor, currencyCode)}
+        {minor === undefined ? '—' : formatMoney(minor, currencyCode)}
       </ThemedText>
     </View>
   );
@@ -412,6 +416,8 @@ function HeroStat({ label, minor, currencyCode }: { label: string; minor: number
 /**
  * One figure on the flow card. Only "Left" is signed — In and Out are positive
  * by definition, so a sign or colour on them would be decoration.
+ *
+ * A dash until the figure is known: zero is a number the user would believe.
  */
 function FlowStat({
   label,
@@ -421,7 +427,7 @@ function FlowStat({
   lead = false,
 }: {
   label: string;
-  minor: number;
+  minor?: number;
   currencyCode: string;
   signed?: boolean;
   /** The figure the card is about, at the larger size. */
@@ -431,7 +437,21 @@ function FlowStat({
   const ink = ChartInk[scheme];
   // Only a deficit is coloured. A surplus is the normal, hoped-for state, and a
   // large green figure reads as a ticker rather than a balance.
-  const tone = signed && minor < 0 ? ink.critical : undefined;
+  const tone = signed && minor !== undefined && minor < 0 ? ink.critical : undefined;
+
+  const text =
+    minor === undefined
+      ? '—'
+      : signed
+        ? signedMoney(minor, currencyCode)
+        : formatMoney(minor, currencyCode);
+
+  // Sized from the length of the text, as the donut's centre is: browsers ignore
+  // `adjustsFontSizeToFit`, and "16,539…" is not a balance.
+  const { width } = useWindowDimensions();
+  const card = width - 2 * (Spacing.four + Spacing.four) - 2;
+  const room = lead ? card : (card - Spacing.three) / 2;
+  const fontSize = Math.min(lead ? 34 : 18, Math.floor(room / (text.length * WIDE_ADVANCE)));
 
   return (
     <View style={styles.flowStat}>
@@ -442,10 +462,13 @@ function FlowStat({
         type="figure"
         numberOfLines={1}
         adjustsFontSizeToFit
-        style={[lead ? styles.flowLead : styles.flowFigure, tone ? { color: tone } : undefined]}
+        style={[
+          lead ? styles.flowLead : styles.flowFigure,
+          { fontSize },
+          tone ? { color: tone } : undefined,
+        ]}
         tabular>
-        {signed && minor > 0 ? '+' : ''}
-        {formatMoney(minor, currencyCode)}
+        {text}
       </ThemedText>
     </View>
   );
@@ -552,7 +575,6 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.two,
   },
   heroFigure: {
-    fontSize: 68,
     lineHeight: 72,
     letterSpacing: -2,
   },
@@ -606,9 +628,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.four,
     gap: Spacing.three,
   },
-  periodNav: {
-    paddingTop: Spacing.two,
-  },
   flowRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -621,11 +640,9 @@ const styles = StyleSheet.create({
   },
   // The figure type at phone size, two to a row.
   flowFigure: {
-    fontSize: 18,
     lineHeight: 24,
   },
   flowLead: {
-    fontSize: 34,
     lineHeight: 40,
     letterSpacing: -1,
   },

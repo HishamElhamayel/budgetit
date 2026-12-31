@@ -11,6 +11,7 @@
     { "source": "/contribution/:id", "destination": "/contribution/[id]" },
     { "source": "/expense/:id", "destination": "/expense/[id]" },
     { "source": "/goal/:id", "destination": "/goal/[id]" },
-    { "source": "/income/:id", "destination": "/income/[id]" }
+    { "source": "/income/:id", "destination": "/income/[id]" },
+    { "source": "/recurring/:id", "destination": "/recurring/[id]" }
   ]
 }

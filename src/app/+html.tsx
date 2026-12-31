@@ -24,6 +24,13 @@ html, body { background-color: ${Colors.light.background}; }
   html, body { background-color: ${Colors.dark.background}; }
 }`;
 
+// Lets the installed site open with no signal (public/sw.js). Not in development,
+// where a cached page would hide the change just made.
+const registerWorker = `
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'));
+}`;
+
 export default function Root({ children }: PropsWithChildren) {
   return (
     <html lang="en">
@@ -70,6 +77,9 @@ export default function Root({ children }: PropsWithChildren) {
 
         <ScrollViewStyleReset />
         <style dangerouslySetInnerHTML={{ __html: groundStyle }} />
+        {process.env.NODE_ENV === 'production' && (
+          <script dangerouslySetInnerHTML={{ __html: registerWorker }} />
+        )}
       </head>
       <body>{children}</body>
     </html>

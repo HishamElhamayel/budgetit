@@ -2,10 +2,10 @@
  * Edit or delete a single expense.
  *
  * Non-negotiable for a tracker: a mistyped amount the user can't fix is the
- * fastest way to lose them. Reached by tapping any row in the Expenses list.
+ * fastest way to lose them. Reached by tapping any row in Activity.
  */
 
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ScrollView, StyleSheet } from 'react-native';
 
 import { ExpenseForm } from '@/components/expense-form';
@@ -16,12 +16,12 @@ import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useData, useQuery } from '@/data/store';
 import { useDismiss } from '@/hooks/use-dismiss';
 import { confirmDestructive } from '@/lib/confirm';
-import { minorToInput } from '@/lib/money';
 
 export default function EditExpenseScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const dismiss = useDismiss();
-  const { budgets, categories, preferences, mutate } = useData();
+  const router = useRouter();
+  const { budgets, categories, unsent, mutate } = useData();
 
   const { data: expense, loading } = useQuery((repo) => repo.getExpense(id), [id]);
 
@@ -54,21 +54,22 @@ export default function EditExpenseScreen() {
         <ExpenseForm
           budgets={budgets}
           categories={categories}
-          activeBudgetId={expense.budgetId}
-          submitLabel="Save changes"
-          initial={{
-            amount: minorToInput(expense.amountMinor, preferences.currencyCode),
-            description: expense.description ?? '',
-            budgetId: expense.budgetId,
-            categoryId: expense.categoryId,
-            spentOn: expense.spentOn,
-          }}
+          original={expense}
           onSubmit={async (input) => {
             await mutate((repo) => repo.updateExpense(id, input));
             dismiss();
           }}
         />
 
+        {!unsent.some((entry) => entry.id === id) && (
+          <Button
+            label="Repeat every month"
+            variant="secondary"
+            onPress={() =>
+              router.replace({ pathname: '/recurring/[id]', params: { id: 'new', from: id } })
+            }
+          />
+        )}
         <Button label="Delete expense" onPress={confirmDelete} variant="danger" />
       </ScrollView>
     </ThemedView>

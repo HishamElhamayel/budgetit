@@ -89,7 +89,7 @@ export default function ActivityScreen() {
   const theme = useTheme();
   const wide = useIsWide();
   const scheme = useScheme();
-  const { preferences, budgets, categories, goals } = useData();
+  const { preferences, budgets, categories, goals, offline } = useData();
 
   const [period, setPeriod] = useState<Period>('period');
   const [anchor, setAnchor] = useState(today());
@@ -123,7 +123,7 @@ export default function ActivityScreen() {
   // The window the user is on, with the ones on either side of it already read
   // — see hooks/use-activity-window.ts for why stepping used to feel like a
   // wait and no longer does.
-  const { range, window: activity } = useActivityWindow({
+  const { range, window: activity, failed } = useActivityWindow({
     anchor,
     period,
     startDay,
@@ -267,7 +267,13 @@ export default function ActivityScreen() {
 
         {/* Only when there is nothing at all to draw. A window being *refined*
             — a search narrowing, a mutation refetching — keeps its rows. */}
-        {!activity ? (
+        {failed ? (
+          <ThemedText type="label" themeColor="textSecondary" style={styles.failed}>
+            {offline
+              ? "This period isn't saved on this device. It will load when you're back online."
+              : "Couldn't load this period. Step away and back to try again."}
+          </ThemedText>
+        ) : !activity ? (
           <LedgerSkeleton />
         ) : (
           <SectionList
@@ -488,6 +494,10 @@ const styles = StyleSheet.create({
     width: 62,
     height: 11,
     borderRadius: Spacing.one,
+  },
+  failed: {
+    padding: Spacing.five,
+    textAlign: 'center',
   },
   empty: {
     paddingTop: Spacing.five,

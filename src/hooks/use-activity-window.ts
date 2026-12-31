@@ -87,6 +87,8 @@ export interface ActivityWindowResult {
    * cue to draw a skeleton, and the only state in which it should.
    */
   window: ActivityWindow | undefined;
+  /** There is no window and there won't be one: the read failed. */
+  failed: boolean;
 }
 
 export function useActivityWindow({
@@ -147,6 +149,7 @@ export function useActivityWindow({
   const cache = useRef(new Map<string, CacheEntry>());
   const inflight = useRef(new Map<string, Promise<void>>());
   const [snapshot, setSnapshot] = useState<Map<string, CacheEntry>>(() => new Map());
+  const [failedRead, setFailedRead] = useState<string | null>(null);
 
   const key = windowKey(range, filter, search);
   const prefetchKeys = prefetch.map((entry) => windowKey(entry, filter, search)).join('|');
@@ -162,7 +165,11 @@ export function useActivityWindow({
       // Deduped rather than merely guarded: the visible window and a neighbour
       // can be the same range across a period toggle, and two reads of it would
       // race to fill the same slot.
-      let pending = inflight.current.get(targetKey);
+      // Keyed on the revision too. Logging re-reads twice in quick succession —
+      // once with the expense still waiting, once after it is sent — and joining
+      // the first read would leave its answer on screen.
+      const readKey = `${revision}|${targetKey}`;
+      let pending = inflight.current.get(readKey);
       if (!pending) {
         // Deliberately not cancellable. A read in flight is worth finishing
         // whoever asked for it — it lands in the cache and spares whoever
@@ -171,13 +178,15 @@ export function useActivityWindow({
         pending = (async () => {
           try {
             const window = await readWithRetries(() => read(repo, target, filter, search));
+            // A slow older read must not replace a newer one.
+            if ((cache.current.get(targetKey)?.revision ?? -1) > revision) return;
             cache.current.set(targetKey, { window, revision });
             evict(cache.current);
           } finally {
-            inflight.current.delete(targetKey);
+            inflight.current.delete(readKey);
           }
         })();
-        inflight.current.set(targetKey, pending);
+        inflight.current.set(readKey, pending);
       }
 
       try {
@@ -185,7 +194,10 @@ export function useActivityWindow({
       } catch (error) {
         // A prefetch that fails is not worth reporting: nothing is waiting on
         // it, and the window will be read again the moment it's navigated to.
-        if (visible && !cancelled) console.error('[budgetit] activity read failed', error);
+        if (visible && !cancelled) {
+          console.error('[budgetit] activity read failed', error);
+          setFailedRead(readKey);
+        }
         return;
       }
 
@@ -229,7 +241,7 @@ export function useActivityWindow({
   // refetch, and announcing that would blank a list the user is looking at.
   const best = entry ?? mostRecentForRange(snapshot, range, filter);
 
-  return { range, window: best?.window };
+  return { range, window: best?.window, failed: !best && failedRead === `${revision}|${key}` };
 }
 
 function mostRecentForRange(

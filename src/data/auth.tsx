@@ -56,9 +56,12 @@
 
 import type { AuthError, Session, User } from '@supabase/supabase-js';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Platform } from 'react-native';
 
+import { knownOffline } from '@/lib/connection';
+import { kv } from '@/lib/kv';
 import { MIN_PASSWORD_LENGTH } from '@/lib/password';
-import { supabase } from '@/lib/supabase';
+import { SESSION_STORAGE_KEY, supabase } from '@/lib/supabase';
 
 /**
  * How many digits an emailed code has.
@@ -194,12 +197,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
 
+    // With no network, an expired session can't be refreshed, and supabase-js
+    // spends half a minute finding that out before answering "signed out". The
+    // stored session is still who this is, so open on it. It can't reach the
+    // server until it has been refreshed, which happens once there is a signal.
+    if (knownOffline()) {
+      const stored = storedSession();
+      if (stored) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setSession(stored);
+        setInitialising(false);
+      }
+    }
+
     // The cold-start read. `onAuthStateChange` below also fires an INITIAL_SESSION
     // event, but only after this resolves, so doing both is belt and braces
     // rather than duplication — whichever lands first clears `initialising`.
     void supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setSession(data.session);
+      setSession(data.session ?? storedSession());
       setInitialising(false);
     });
 
@@ -208,7 +224,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // ungated halves of the navigator, so they all land in the same setState.
     const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      setSession(nextSession);
+      // A failed refresh reads as "no session" here, but supabase-js only deletes
+      // the stored one when the server actually rejected it.
+      setSession(nextSession ?? (event === 'INITIAL_SESSION' ? storedSession() : null));
       setInitialising(false);
 
       // Signing out has to drop the recovery state too, or an abandoned reset
@@ -304,6 +322,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // `scope: 'local'` clears this device's stored session without waiting
         // on the network. A global sign-out that fails offline would otherwise
         // leave the user staring at a sign-out button that does nothing.
+        if (knownOffline() && kv.get(SESSION_STORAGE_KEY)) {
+          // Except that with an expired session supabase-js waits to refresh it
+          // first. Taking the stored one away is all a local sign-out is, and a
+          // refresh that finishes later is discarded when it finds it gone.
+          kv.remove(SESSION_STORAGE_KEY);
+          setSession(null);
+          setPasswordRecovery(false);
+          return;
+        }
         await supabase.auth.signOut({ scope: 'local' });
       },
 
@@ -543,5 +570,18 @@ function describe(error: AuthError): string {
       return 'Too many attempts. Wait a minute and try again.';
     default:
       return error.message;
+  }
+}
+
+/** The session as saved in the browser, expired or not. Null once signed out. */
+function storedSession(): Session | null {
+  if (Platform.OS !== 'web') return null;
+  const stored = kv.get(SESSION_STORAGE_KEY);
+  if (!stored) return null;
+  try {
+    const session = JSON.parse(stored) as Session;
+    return session.user && session.refresh_token ? session : null;
+  } catch {
+    return null;
   }
 }

@@ -1,20 +1,11 @@
 /**
- * The fast-entry form — the one screen element the whole app is built around.
+ * The full expense form, for correcting one that already exists.
  *
- * The rule it is designed against: **amount is the only field the user must
- * answer.** Everything else arrives pre-filled and correctable —
+ * New expenses don't come through here. They are logged on the entry pad
+ * (entry-pad.tsx), which asks for far less; this is where every field is open.
  *
- * - budget comes from the strip the user already tapped,
- * - category defaults to the last one used in that budget (the field people
- *   have no ready answer for, so we answer it for them),
- * - date defaults to today,
- * - description is optional and doubles as the search key later.
- *
- * Visually the amount is the hero: it is set at display size because typing a
- * number *is* the app, and a 16px input in a row of equal fields buries the
- * one thing that matters. The rule beneath it is the signature — it shows the
- * selected budget draining in real time as digits land, so the consequence of
- * the expense is visible before it's even submitted.
+ * The rule beneath the amount shows the selected budget draining as digits land,
+ * so the effect of a correction is visible before it is saved.
  */
 
 import { useState } from 'react';
@@ -35,80 +26,60 @@ import { ChartInk, slotColor } from '@/constants/palette';
 import { FieldText, Radius, Spacing } from '@/constants/theme';
 import type { ExpenseInput } from '@/data/repository';
 import { useData, useQuery } from '@/data/store';
-import type { Budget, Category } from '@/db/types';
+import type { Budget, Category, Expense } from '@/db/types';
 import { useIsWide } from '@/hooks/use-is-wide';
 import { useScheme } from '@/hooks/use-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { addDays, formatDayLabel, fromDayKey, toDayKey, today } from '@/lib/date';
-import { formatMoney, parseAmountToMinor, percentOf } from '@/lib/money';
-
-export interface ExpenseFormValues {
-  amount: string;
-  description: string;
-  budgetId: string | null;
-  categoryId: string | null;
-  spentOn: string;
-}
+import {
+  currencySymbol,
+  formatMoney,
+  minorToInput,
+  parseAmountToMinor,
+  percentOf,
+} from '@/lib/money';
 
 export function ExpenseForm({
   budgets,
   categories,
-  activeBudgetId,
-  initial,
-  submitLabel = 'Add expense',
+  original,
   onSubmit,
 }: {
   budgets: Budget[];
   categories: Category[];
-  /** The budget currently selected on Home; ignored in edit mode. */
-  activeBudgetId: string | null;
-  initial?: ExpenseFormValues;
-  submitLabel?: string;
+  original: Expense;
   onSubmit: (input: ExpenseInput) => Promise<void>;
 }) {
   const theme = useTheme();
   const scheme = useScheme();
-  const ink = ChartInk[scheme];
   const { preferences } = useData();
 
-  const [amount, setAmount] = useState(initial?.amount ?? '');
-  const [description, setDescription] = useState(initial?.description ?? '');
-  const [spentOn, setSpentOn] = useState(initial?.spentOn ?? today());
+  const [amount, setAmount] = useState(minorToInput(original.amountMinor, preferences.currencyCode));
+  const [description, setDescription] = useState(original.description ?? '');
+  const [spentOn, setSpentOn] = useState(original.spentOn);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [budgetId, setBudgetId] = useState(original.budgetId);
+  const [categoryId, setCategoryId] = useState(original.categoryId);
 
-  /**
-   * Budget and category are *derived* from their defaults until the user
-   * overrides them, rather than copied into state and patched by an effect.
-   * `undefined` means "untouched, keep following the default"; `null` means
-   * "deliberately cleared" — that distinction is the whole mechanism that lets
-   * the budget track the strip and the category track the last-used one, right
-   * up until the moment the user disagrees.
-   */
-  const [budgetOverride, setBudgetOverride] = useState<string | undefined>(
-    initial?.budgetId ?? undefined
-  );
-  const [categoryOverride, setCategoryOverride] = useState<string | null | undefined>(
-    initial ? initial.categoryId : undefined
-  );
-
-  const budgetId = budgetOverride ?? activeBudgetId;
   const budget = budgets.find((entry) => entry.id === budgetId) ?? null;
-
-  const { data: suggestedCategoryId } = useQuery(
-    (repo) => (budgetId ? repo.lastCategoryForBudget(budgetId) : Promise.resolve(null)),
-    [budgetId]
-  );
-  const categoryId = categoryOverride !== undefined ? categoryOverride : (suggestedCategoryId ?? null);
-
   const { data: progress } = useQuery((repo) => repo.budgetProgress(today()), []);
   const budgetProgress = progress?.find((entry) => entry.budget.id === budgetId) ?? null;
+  // What the budget has spent *besides* this expense, which is otherwise in the
+  // figure already and would be counted twice.
+  const alreadyCounted =
+    budgetProgress !== null &&
+    original.budgetId === budgetId &&
+    original.spentOn >= budgetProgress.cycleStart &&
+    original.spentOn <= budgetProgress.cycleEnd;
+  const otherSpending =
+    (budgetProgress?.spentMinor ?? 0) - (alreadyCounted ? original.amountMinor : 0);
 
   const amountMinor = parseAmountToMinor(amount, preferences.currencyCode);
-  const canSubmit = amountMinor !== null && budgetId !== null && !submitting;
+  const canSubmit = amountMinor !== null && !submitting;
 
   async function handleSubmit() {
-    if (amountMinor === null || budgetId === null) return;
+    if (amountMinor === null) return;
 
     // The decimal keypad has no return key and no accessory bar, so submitting
     // is the point where it has to come down on its own.
@@ -122,13 +93,9 @@ export function ExpenseForm({
         description: description.trim() || null,
         spentOn,
       });
-
-      if (!initial) {
-        // Reset only the per-expense fields. Budget, category and date persist,
-        // because the next expense is usually a sibling of the last one.
-        setAmount('');
-        setDescription('');
-      }
+    } catch {
+      // `mutate` has already said what went wrong. Staying open with everything
+      // still typed is the rest of the answer.
     } finally {
       setSubmitting(false);
     }
@@ -136,7 +103,7 @@ export function ExpenseForm({
 
   const dateChips = [today(), addDays(today(), -1)];
   const currency = preferences.currencyCode;
-  const symbol = formatMoney(0, currency).replace(/[\d.,\s]/g, '') || '$';
+  const symbol = currencySymbol(currency);
   // Yen and won have no subunit, so the decimal pad would offer a key that can
   // only ever produce an amount the form then refuses to accept.
   const decimals = currencyDigits(currency) > 0;
@@ -171,7 +138,7 @@ export function ExpenseForm({
 
       <BudgetDrain
         budget={budget}
-        spentMinor={budgetProgress?.spentMinor ?? 0}
+        spentMinor={otherSpending}
         pendingMinor={amountMinor ?? 0}
         daysLeft={budgetProgress?.daysLeft ?? 0}
         currencyCode={currency}
@@ -199,7 +166,7 @@ export function ExpenseForm({
               color={slotColor(category.colorSlot, scheme)}
               icon={category.icon}
               selected={categoryId === category.id}
-              onPress={() => setCategoryOverride(categoryId === category.id ? null : category.id)}
+              onPress={() => setCategoryId(categoryId === category.id ? null : category.id)}
             />
           ))}
         </ChipRow>
@@ -213,7 +180,7 @@ export function ExpenseForm({
               label={entry.name}
               color={slotColor(entry.colorSlot, scheme)}
               selected={budgetId === entry.id}
-              onPress={() => setBudgetOverride(entry.id)}
+              onPress={() => setBudgetId(entry.id)}
             />
           ))}
         </ChipRow>
@@ -284,13 +251,7 @@ export function ExpenseForm({
         />
       )}
 
-      <Button label={submitLabel} onPress={handleSubmit} disabled={!canSubmit} busy={submitting} />
-
-      {budgetId === null && (
-        <ThemedText type="label" style={{ color: ink.critical }}>
-          Pick a budget to file this against.
-        </ThemedText>
-      )}
+      <Button label="Save changes" onPress={handleSubmit} disabled={!canSubmit} busy={submitting} />
     </View>
   );
 }
@@ -304,7 +265,7 @@ export function ExpenseForm({
  * to drain, so they get the running total in words instead of a bar that would
  * have to invent a denominator.
  */
-function BudgetDrain({
+export function BudgetDrain({
   budget,
   spentMinor,
   pendingMinor,

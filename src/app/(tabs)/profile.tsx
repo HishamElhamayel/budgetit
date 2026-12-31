@@ -36,6 +36,7 @@ import {
   formatPeriodLabel,
   formatTimeOfDay,
   periodRange,
+  toDayKey,
   today,
 } from '@/lib/date';
 import { ensureNotificationPermission, SCHEDULING_SUPPORTED } from '@/lib/notifications';
@@ -46,7 +47,7 @@ export default function ProfileScreen() {
   const wide = useIsWide();
   const theme = useTheme();
   const scheme = useScheme();
-  const { budgets, categories, goals, preferences, profile, mutate } = useData();
+  const { budgets, categories, goals, preferences, profile, unsent, mutate } = useData();
   const { user, pendingEmail, signOut } = useAuth();
 
   const [showTimePicker, setShowTimePicker] = useState(false);
@@ -57,7 +58,9 @@ export default function ProfileScreen() {
   async function confirmSignOut() {
     const confirmed = await confirmDestructive(
       'Sign out?',
-      'Your data stays in your account. Sign back in on any device to pick it up again.',
+      unsent.length > 0
+        ? `${unsent.length} ${unsent.length === 1 ? "expense hasn't" : "expenses haven't"} been sent yet. They stay on this device and go out when you sign back in here.`
+        : 'Your data stays in your account. Sign back in on any device to pick it up again.',
       'Sign out'
     );
     if (!confirmed) return;
@@ -72,6 +75,9 @@ export default function ProfileScreen() {
 
   const { data: goalStatus } = useQuery((repo) => repo.goalProgress(today()), []);
   const setAsideTotal = (goalStatus ?? []).reduce((sum, entry) => sum + entry.savedMinor, 0);
+
+  const { data: recurring = [] } = useQuery((repo) => repo.listRecurring(), []);
+  const { data: loggingKey } = useQuery((repo) => repo.getLoggingKey(), []);
 
   const currentPeriod = periodRange(today(), preferences.periodStartDay);
 
@@ -288,6 +294,77 @@ export default function ProfileScreen() {
     </Card>
   );
 
+  const automationCard = (
+    <Card title="Automatic logging">
+      <Pressable
+        onPress={() => router.push('/automation')}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.settingRow, pressed && styles.pressed]}>
+        <View style={styles.settingText}>
+          <ThemedText type="label">
+            {loggingKey
+              ? loggingKey.lastUsedAt
+                ? 'On'
+                : 'Waiting for the first purchase'
+              : 'Log card purchases as they happen'}
+          </ThemedText>
+          <ThemedText type="label" themeColor="textSecondary">
+            {loggingKey?.lastUsedAt
+              ? `Last heard from your phone: ${formatDayLabel(toDayKey(new Date(loggingKey.lastUsedAt)))}`
+              : 'Your iPhone can send them from Apple Pay or your bank’s texts.'}
+          </ThemedText>
+        </View>
+        <ThemedText type="body" themeColor="textSecondary">
+          ›
+        </ThemedText>
+      </Pressable>
+      <Pressable
+        onPress={() => router.push('/review')}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.settingRow, pressed && styles.pressed]}>
+        <ThemedText type="label">Purchases to review, and ones filed for you</ThemedText>
+        <ThemedText type="body" themeColor="textSecondary">
+          ›
+        </ThemedText>
+      </Pressable>
+    </Card>
+  );
+
+  const recurringCard = (
+    <Card
+      title="Recurring"
+      action={
+        <ThemedText
+          type="label"
+          themeColor="textSecondary"
+          onPress={() => router.push('/recurring/new')}>
+          Add
+        </ThemedText>
+      }>
+      {recurring.length === 0 && (
+        <ThemedText type="label" themeColor="textSecondary">
+          Rent, subscriptions, the gym. Add them once and they log themselves.
+        </ThemedText>
+      )}
+      {recurring.map((entry) => (
+        <Pressable
+          key={entry.id}
+          onPress={() => router.push(`/recurring/${entry.id}`)}
+          style={({ pressed }) => [styles.listRow, pressed && styles.pressed]}>
+          <ThemedText style={styles.listLabel} numberOfLines={1}>
+            {entry.description ??
+              categories.find((category) => category.id === entry.categoryId)?.name ??
+              'Expense'}
+          </ThemedText>
+          <ThemedText type="label" themeColor="textSecondary" numberOfLines={1}>
+            {formatMoney(entry.amountMinor, preferences.currencyCode)}
+            {entry.cycle === 'weekly' ? ' / week' : ' / month'}, next {formatDayLabel(entry.nextOn)}
+          </ThemedText>
+        </Pressable>
+      ))}
+    </Card>
+  );
+
   const currencyCard = (
     <Card title="Currency">
       <Pressable
@@ -369,6 +446,8 @@ export default function ProfileScreen() {
             {categoriesCard}
           </View>
           <View style={styles.wideColumn}>
+            {automationCard}
+            {recurringCard}
             {periodCard}
             {reminderCard}
             {currencyCard}
@@ -385,6 +464,8 @@ export default function ProfileScreen() {
       <SafeAreaView style={styles.safeArea} edges={['top']}>
         <ScrollView contentContainerStyle={styles.content}>
           {thisCycle}
+          {automationCard}
+          {recurringCard}
           {periodCard}
           {reminderCard}
           {budgetsCard}

@@ -7,6 +7,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { DialogFrame } from '@/components/dialog-frame';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { ToastProvider } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { AuthProvider, useAuth } from '@/data/auth';
@@ -38,13 +39,16 @@ export default function RootLayout() {
           so there is nothing for DataProvider to do until the session has
           resolved. */}
       <AuthProvider>
-        <DataProvider>
-          <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-            <SplashGate />
-            <ReminderSync />
-            <RootNavigator />
-          </ThemeProvider>
-        </DataProvider>
+        {/* Above the data, because failed writes are reported through it. */}
+        <ToastProvider>
+          <DataProvider>
+            <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+              <SplashGate />
+              <ReminderSync />
+              <RootNavigator />
+            </ThemeProvider>
+          </DataProvider>
+        </ToastProvider>
       </AuthProvider>
     </GestureHandlerRootView>
   );
@@ -102,7 +106,7 @@ function RootNavigator() {
         const dialog = DIALOGS[route.name];
         if (!dialog) return children;
         return (
-          <FormGate>
+          <FormGate remembered={dialog.remembered}>
             {wide ? (
               <DialogFrame
                 title={dialog.ownHeader ? undefined : options.title}
@@ -118,6 +122,11 @@ function RootNavigator() {
       <Stack.Protected guard={showSignedIn}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="onboarding" options={form('Set up budgetit')} />
+        <Stack.Screen name="add" options={form('Add expense')} />
+        <Stack.Screen name="catch-up" options={form('Catch up')} />
+        <Stack.Screen name="review" options={form('To review')} />
+        <Stack.Screen name="automation" options={form('Automatic logging')} />
+        <Stack.Screen name="recurring/[id]" options={form('Recurring expense')} />
         <Stack.Screen name="create" options={form('Add something')} />
         <Stack.Screen name="currency" options={form('Currency')} />
         {/* The whole account section is one modal with a stack of its own (see
@@ -157,10 +166,14 @@ function RootNavigator() {
  * refresh, a pasted URL) it mounts first, finds no row, and comes up blank with
  * "Save" ready to overwrite the real thing with nothing. Waiting the moment it
  * takes for the first read means every field starts from what's stored.
+ *
+ * `remembered` forms don't wait for the server. They only add, so what this
+ * device last saw is enough, and they are the ones that have to open with no
+ * signal.
  */
-function FormGate({ children }: { children: React.ReactNode }) {
-  const { ready } = useData();
-  return ready ? <>{children}</> : <ThemedView style={styles.flex} />;
+function FormGate({ children, remembered }: { children: React.ReactNode; remembered?: boolean }) {
+  const { ready, fresh, loadError } = useData();
+  return ready && (remembered || fresh || loadError) ? <>{children}</> : <ThemedView style={styles.flex} />;
 }
 
 /**
@@ -170,7 +183,15 @@ function FormGate({ children }: { children: React.ReactNode }) {
  * header with a back button; the frame adds only a close button beside it.
  * Onboarding can't be dismissed — Home would only redirect straight back.
  */
-const DIALOGS: Record<string, { ownHeader?: boolean; dismissible?: boolean }> = {
+const DIALOGS: Record<
+  string,
+  { ownHeader?: boolean; dismissible?: boolean; remembered?: boolean }
+> = {
+  add: { remembered: true },
+  'catch-up': { remembered: true },
+  review: { remembered: true },
+  automation: {},
+  'recurring/[id]': {},
   onboarding: { dismissible: false },
   create: {},
   currency: {},

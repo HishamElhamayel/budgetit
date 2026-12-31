@@ -140,8 +140,8 @@ export default function OnboardingScreen() {
           {step === 0 && (
             <Explainer
               art={<LogItArt />}
-              title="Logging takes five seconds"
-              body="Type an amount and press add — that's the whole thing. The date, the budget and the category are already filled in, and you only touch them when they're wrong. The charts underneath redraw as you go."
+              title="Two taps and it's logged"
+              body="Tap the orange button, type the amount, then tap what it was for. That saves it. The date is today and the budget is the one you usually use for that, unless you say otherwise."
             />
           )}
 

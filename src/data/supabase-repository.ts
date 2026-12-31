@@ -41,7 +41,9 @@ import type {
   GoalInput,
   IncomeInput,
   IncomeQuery,
+  NewExpense,
   ProfileInput,
+  RecurringInput,
   Repository,
 } from '@/data/repository';
 import { DefaultGoalIcon } from '@/constants/icons';
@@ -50,21 +52,26 @@ import type {
   Budget,
   BudgetCycle,
   BudgetProgress,
+  CapturedPurchase,
   Category,
   CategoryTotal,
   ContributionDetail,
   ContributionDirection,
-  Expense,
   ExpenseDetail,
   Goal,
   GoalContribution,
   GoalProgress,
+  HistoryEntry,
   Income,
   IncomeDetail,
+  LoggingKey,
   MonthFlow,
   Preferences,
   Profile,
+  PurchaseReason,
+  RecurringExpense,
 } from '@/db/types';
+import { OfflineError } from '@/lib/connection';
 import { clampPeriodStartDay, cycleRange, daysBetween, DefaultPeriodStartDay, today } from '@/lib/date';
 
 const DEFAULT_PREFERENCES: Preferences = {
@@ -77,6 +84,9 @@ const DEFAULT_PREFERENCES: Preferences = {
 
 /** Default cap on list reads, matching the SQLite repository. */
 const DEFAULT_LIMIT = 500;
+
+/** How far back guesses look. Months of daily logging, in one small read. */
+const HISTORY_LIMIT = 300;
 
 // ---------------------------------------------------------------------------
 // Row shapes
@@ -191,6 +201,27 @@ interface ContributionRow {
 
 interface ContributionDetailRow extends ContributionRow {
   goal: GoalEmbed | null;
+}
+
+interface PurchaseRow {
+  id: string;
+  amount_minor: number | string | null;
+  merchant: string | null;
+  currency_code: string | null;
+  raw_text: string | null;
+  spent_on: string;
+  reason: string | null;
+  created_at: string;
+}
+
+interface RecurringRow {
+  id: string;
+  budget_id: string;
+  category_id: string | null;
+  amount_minor: number | string;
+  description: string | null;
+  cycle: string;
+  next_on: string;
 }
 
 /** The one row returned by the `month_flow` RPC. */
@@ -431,6 +462,11 @@ function describeDbError(error: PostgrestError): string {
  * Every throw site in this file goes through here so none of them can forget.
  */
 function fail(error: PostgrestError): Error {
+  // supabase-js reports a request that never arrived in the same shape as one
+  // that was refused. The missing code is what gives it away.
+  if (!error.code && /fetch|network|load failed|timed? ?out|abort/i.test(error.message)) {
+    return new OfflineError("Couldn't reach the server. Check your connection.", { cause: error });
+  }
   return new Error(describeDbError(error), { cause: error });
 }
 
@@ -462,6 +498,18 @@ function unwrap<T>(result: { data: T | null; error: PostgrestError | null }): T 
  */
 function likeLiteral(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+function recurringColumns(input: RecurringInput) {
+  return {
+    budget_id: input.budgetId,
+    category_id: input.categoryId,
+    amount_minor: input.amountMinor,
+    description: input.description,
+    cycle: input.cycle,
+    anchor_day: Number(input.nextOn.slice(8)),
+    next_on: input.nextOn,
+  };
 }
 
 export function createSupabaseRepository(client: SupabaseClient, userId: string): Repository {
@@ -514,7 +562,7 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
   }
 
   async function softDelete(
-    table: 'budgets' | 'categories' | 'expenses' | 'incomes' | 'goal_contributions',
+    table: 'budgets' | 'categories' | 'expenses' | 'incomes' | 'goal_contributions' | 'recurring_expenses',
     id: string
   ): Promise<void> {
     const timestamp = nowIso();
@@ -810,37 +858,24 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
       return rows.map(toExpenseDetail);
     },
 
-    async createExpense(input: ExpenseInput) {
-      const timestamp = nowIso();
-      const row = {
-        id: newId(),
-        user_id: userId,
-        budget_id: input.budgetId,
-        category_id: input.categoryId,
-        amount_minor: input.amountMinor,
-        description: input.description,
-        spent_on: input.spentOn,
-        created_at: timestamp,
-        updated_at: timestamp,
-      };
-
-      const created = unwrap(
-        await client.from('expenses').insert(row).select('*').single<ExpenseRow>()
+    async createExpense({ id, createdAt, input }: NewExpense) {
+      const { error } = await client.from('expenses').upsert(
+        {
+          id,
+          user_id: userId,
+          budget_id: input.budgetId,
+          category_id: input.categoryId,
+          amount_minor: input.amountMinor,
+          description: input.description,
+          spent_on: input.spentOn,
+          created_at: createdAt,
+          updated_at: createdAt,
+        },
+        // A retry after a lost reply finds its own row and leaves it be, rather
+        // than failing on it or overwriting an edit made since.
+        { onConflict: 'id', ignoreDuplicates: true }
       );
-
-      const expense: Expense = {
-        id: created.id,
-        userId: created.user_id,
-        budgetId: created.budget_id,
-        categoryId: created.category_id,
-        amountMinor: minor(created.amount_minor),
-        description: created.description,
-        spentOn: created.spent_on,
-        createdAt: created.created_at,
-        updatedAt: created.updated_at,
-        deletedAt: created.deleted_at,
-      };
-      return expense;
+      if (error) throw fail(error);
     },
 
     async updateExpense(id, input) {
@@ -1135,19 +1170,163 @@ export function createSupabaseRepository(client: SupabaseClient, userId: string)
         .sort((a, b) => a.dayKey.localeCompare(b.dayKey));
     },
 
-    async lastCategoryForBudget(budgetId) {
-      const { data, error } = await client
-        .from('expenses')
-        .select('category_id')
-        .is('deleted_at', null)
-        .eq('budget_id', budgetId)
-        .not('category_id', 'is', null)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle<{ category_id: string }>();
+    async entryHistory(): Promise<HistoryEntry[]> {
+      const rows = unwrap(
+        await client
+          .from('expenses')
+          .select('id, budget_id, category_id, amount_minor, description, spent_on, created_at')
+          .is('deleted_at', null)
+          .order('created_at', { ascending: false })
+          .limit(HISTORY_LIMIT)
+          .returns<ExpenseRow[]>()
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        budgetId: row.budget_id,
+        categoryId: row.category_id,
+        amountMinor: minor(row.amount_minor),
+        description: row.description,
+        spentOn: row.spent_on,
+        createdAt: row.created_at,
+      }));
+    },
 
+    async pendingPurchases(): Promise<CapturedPurchase[]> {
+      const rows = unwrap(
+        await client
+          .from('captured_purchases')
+          .select('id, amount_minor, merchant, currency_code, raw_text, spent_on, reason, created_at')
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(DEFAULT_LIMIT)
+          .returns<PurchaseRow[]>()
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        amountMinor: nullableMinor(row.amount_minor),
+        merchant: row.merchant,
+        currencyCode: row.currency_code,
+        rawText: row.raw_text,
+        spentOn: row.spent_on,
+        reason: row.reason as PurchaseReason | null,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async autoFiledExpenses(limit) {
+      const rows = unwrap(
+        await client
+          .from('captured_purchases')
+          .select(`expense:expenses!inner(${EXPENSE_DETAIL_SELECT})`)
+          .eq('auto_filed', true)
+          .is('expense.deleted_at', null)
+          .order('created_at', { ascending: false })
+          .limit(limit)
+          .returns<{ expense: ExpenseDetailRow }[]>()
+      );
+      return rows.map((row) => toExpenseDetail(row.expense));
+    },
+
+    async filePurchase(purchaseId, expenseId, input: ExpenseInput) {
+      const { error } = await client.rpc('file_purchase', {
+        purchase: purchaseId,
+        expense: expenseId,
+        budget: input.budgetId,
+        category: input.categoryId,
+        amount_minor: input.amountMinor,
+        description: input.description,
+        spent_on: input.spentOn,
+      });
       if (error) throw fail(error);
-      return data?.category_id ?? null;
+    },
+
+    async unfilePurchase(purchaseId) {
+      const { error } = await client.rpc('unfile_purchase', { purchase: purchaseId });
+      if (error) throw fail(error);
+    },
+
+    async dismissPurchase(purchaseId) {
+      const { error } = await client
+        .from('captured_purchases')
+        .update(patch({ status: 'dismissed' }))
+        .eq('id', purchaseId);
+      if (error) throw fail(error);
+    },
+
+    async restorePurchase(purchaseId) {
+      const { error } = await client
+        .from('captured_purchases')
+        .update(patch({ status: 'pending' }))
+        .eq('id', purchaseId)
+        .eq('status', 'dismissed');
+      if (error) throw fail(error);
+    },
+
+    async getLoggingKey(): Promise<LoggingKey | null> {
+      const { data, error } = await client
+        .from('logging_keys')
+        .select('created_at, last_used_at, last_result')
+        .maybeSingle<{
+          created_at: string;
+          last_used_at: string | null;
+          last_result: string | null;
+        }>();
+      if (error) throw fail(error);
+      return data
+        ? { createdAt: data.created_at, lastUsedAt: data.last_used_at, lastResult: data.last_result }
+        : null;
+    },
+
+    async createLoggingKey(timeZone) {
+      return unwrap<string>(await client.rpc('create_logging_key', { zone: timeZone }));
+    },
+
+    async deleteLoggingKey() {
+      const { error } = await client.from('logging_keys').delete().eq('user_id', userId);
+      if (error) throw fail(error);
+    },
+
+    async listRecurring(): Promise<RecurringExpense[]> {
+      const rows = unwrap(
+        await client
+          .from('recurring_expenses')
+          .select('id, budget_id, category_id, amount_minor, description, cycle, next_on')
+          .is('deleted_at', null)
+          .order('next_on', { ascending: true })
+          .returns<RecurringRow[]>()
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        budgetId: row.budget_id,
+        categoryId: row.category_id,
+        amountMinor: minor(row.amount_minor),
+        description: row.description,
+        cycle: row.cycle as BudgetCycle,
+        nextOn: row.next_on,
+      }));
+    },
+
+    async createRecurring(input) {
+      const { error } = await client
+        .from('recurring_expenses')
+        .insert({ id: newId(), user_id: userId, ...recurringColumns(input) });
+      if (error) throw fail(error);
+    },
+
+    async updateRecurring(id, input) {
+      const { error } = await client
+        .from('recurring_expenses')
+        .update(patch(recurringColumns(input)))
+        .eq('id', id);
+      if (error) throw fail(error);
+    },
+
+    async deleteRecurring(id) {
+      await softDelete('recurring_expenses', id);
+    },
+
+    async postDueRecurring(day) {
+      return unwrap<number>(await client.rpc('post_due_recurring', { local_day: day }));
     },
 
     async daySummary(dayKey): Promise<DaySummary> {

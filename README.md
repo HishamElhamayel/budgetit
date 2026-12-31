@@ -10,14 +10,12 @@ An Expo app — on the web and on iOS — for logging expenses against budgets, 
    pnpm install
    ```
 
-2. **Create a Supabase project** at [supabase.com/dashboard](https://supabase.com/dashboard), then apply the schema. Either link the CLI and push:
+2. **Create a Supabase project** at [supabase.com/dashboard](https://supabase.com/dashboard), then apply the schema by linking the CLI and pushing the migrations:
 
    ```bash
    supabase link --project-ref <your-project-ref>
    supabase db push
    ```
-
-   …or paste `supabase/migrations/20260804000000_initial_schema.sql` into the dashboard SQL editor and run it.
 
 3. **Configure credentials**
 
@@ -81,6 +79,7 @@ What is different on web:
 
 - **No daily reminder.** Local scheduled notifications have no browser equivalent, so the setting is hidden (`SCHEDULING_SUPPORTED` in `src/lib/notifications.ts`). A web reminder would need Web Push and a server to send it.
 - **Date and time fields are the browser's own** `<input type="date|time">` (`src/components/ui/date-time-picker.web.tsx`), because the community picker renders nothing on web.
+- **It opens without a connection.** `public/sw.js` keeps a copy of the app's own files, never of any data. Pages are fetched from the network first, so a deploy shows up on the next load. It is only registered in production builds.
 - **Home-screen install** comes from `src/app/+html.tsx` and `public/manifest.json`. The icons in `public/` are generated from `assets/images/icon.png`; regenerate them if the icon changes.
 
 ### Building for a device
@@ -110,9 +109,11 @@ Local runs from `supabase/config.toml`, which turns email confirmation, dual-con
 
 ## Architecture
 
-**Every screen talks to `Repository`** (`src/data/repository.ts`) and nothing else. No screen imports the Supabase client directly. That boundary is what let the original SQLite implementation be swapped for `src/data/supabase-repository.ts` without a single screen changing, and it is what would let an offline-first implementation slot in later as a third.
+**Every screen talks to `Repository`** (`src/data/repository.ts`) and nothing else. No screen imports the Supabase client directly. That boundary is what let the original SQLite implementation be swapped for `src/data/supabase-repository.ts` without a single screen changing, and it is where offline support slots in: `src/data/offline-repository.ts` wraps the Supabase one behind the same interface.
 
 **`DataProvider`** (`src/data/store.tsx`) is the reactivity layer. There are no live queries: a `revision` counter is bumped by every mutation and `useQuery` re-runs when it changes. Refetching everything on every write is knowingly brute-force, and invisible at this data size.
+
+**Logging never waits for the network.** `logExpense` writes to an outbox on the device (`src/data/outbox.ts`) and returns; sending happens afterwards and repeats until the server answers. Ids are made on the device and the insert ignores one it already has, so sending twice is harmless. Reads remember their last answer and fall back to it when the server can't be reached, with unsent expenses added to every list and total. Only logging works offline. Edits to anything already sent, and everything else, need a connection and say so.
 
 **Auth is a gate, not a feature.** `AuthProvider` sits above `DataProvider` because the repository cannot be built without a user id to stamp on writes. The root navigator uses `Stack.Protected`, so screens behind a false guard are never registered — a deep link while signed out lands on sign-in rather than briefly rendering a screen whose queries would be rejected.
 
@@ -123,6 +124,19 @@ Local runs from `supabase/config.toml`, which turns email confirmation, dual-con
 The whole flow is three steps on one screen (`src/app/reset-password.tsx`): request a code, verify it, choose a password. One screen rather than three routes because `verifyOtp` needs the email address again in step two, and threading it through navigation params would put it in the URL bar on web.
 
 The subtle part: **verifying the code signs the user in for real.** Without the `passwordRecovery` flag, the root navigator would see a valid session and drop them into the app having never asked for the password they came to change. So the flag outranks `session` in the guard, it is raised *before* `verifyOtp` is awaited (or the tab bar renders for a frame), and cancelling calls `signOut` rather than merely navigating away — a verified code is full access to the account.
+
+### Automatic logging
+
+An iPhone automation posts each bank text or Apple Pay tap to `log_purchase()`, a Postgres function the Data API exposes at `/rest/v1/rpc/log_purchase`. There is no server of ours in between. **Profile → Automatic logging** creates the key and walks through the shortcut.
+
+- **The key can only add.** It is not a session: it identifies an account to that one function and reads nothing back. Only its hash is stored, so it is shown once, and replacing it cuts off the old one.
+- **The first purchase from a shop waits in "To review".** Filing it writes a `merchant_rules` row, and the next one from there files itself. Editing the budget or category of an expense that was filed this way updates the rule.
+- **Anything uncertain waits rather than guessing**: a foreign currency, an amount that couldn't be read, or a purchase that matches one already typed in.
+- **Login codes, declined payments and incoming money are dropped** without being stored. The text of a purchase is deleted once it is filed.
+
+`parse_purchase_text()` does the reading. When a bank's wording defeats it, add the text (with the details changed) to `supabase/tests/automatic_logging.sql` and fix it from there.
+
+**Recurring expenses** have no scheduler. `post_due_recurring()` runs when the app is opened and logs everything that has come due since, on the days it was due.
 
 ### Conventions worth knowing before editing
 
@@ -170,3 +184,4 @@ A month's "Left" is `carried in + in − out − set aside`, not `in − out`: w
 | `pnpm deploy:web` | Deploy to Vercel production |
 | `pnpm lint` | ESLint |
 | `npx tsc --noEmit` | Typecheck |
+| `supabase test db` | Database tests, against the local stack |

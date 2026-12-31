@@ -24,14 +24,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DependencyList,
   type ReactNode,
 } from 'react';
 
+import { useToast } from '@/components/toast';
 import { useAuth } from '@/data/auth';
-import type { Repository } from '@/data/repository';
+import { AnswerCache, whileConnected, withOffline } from '@/data/offline-repository';
+import { Outbox, type PendingExpense } from '@/data/outbox';
+import type { ExpenseInput, Repository } from '@/data/repository';
 import { createSupabaseRepository, DEFAULT_PREFERENCES } from '@/data/supabase-repository';
 import type { Budget, Category, Goal, Preferences, Profile } from '@/db/types';
+import { knownOffline, onReturn } from '@/lib/connection';
+import { periodRange, today } from '@/lib/date';
 import { supabase } from '@/lib/supabase';
 
 /**
@@ -69,6 +75,16 @@ const SIGNED_OUT_REPOSITORY = new Proxy({} as Repository, {
 const LOAD_ATTEMPTS = 3;
 const LOAD_RETRY_DELAY_MS = 700;
 
+/** How often to try again while expenses are waiting to be sent. */
+const RESEND_MS = 15_000;
+/** Returning to the app more often than this doesn't re-read everything. */
+const REFRESH_GAP_MS = 5_000;
+/** How long the app has to be still before the ledger is copied to the device. */
+const LEDGER_COPY_DELAY_MS = 600;
+
+const NOTHING_WAITING: ReturnType<Outbox['entries']> = [];
+const noSubscription = () => () => {};
+
 /**
  * Run a read under the retry policy above, rethrowing once the attempts are
  * spent.
@@ -97,7 +113,23 @@ export async function readWithRetries<T>(
 interface DataContextValue {
   repo: Repository;
   revision: number;
-  /** Run a write and refresh every live query. */
+  /**
+   * Log an expense and return its id immediately. It is saved on this device
+   * first, shows up in every figure at once, and is sent in the background.
+   */
+  logExpense: (input: ExpenseInput) => string;
+  /** Take back something {@link DataContextValue.logExpense} just logged. */
+  undoExpense: (id: string) => void;
+  /** Expenses logged here that the server doesn't have yet. */
+  unsent: PendingExpense[];
+  retryUnsent: (id: string) => void;
+  discardUnsent: (id: string) => void;
+  /** The last read couldn't reach the server, so figures may be out of date. */
+  offline: boolean;
+  /**
+   * Run a write and refresh every live query. A failure is shown to the user
+   * here and then rethrown, so a form stays open with what was typed.
+   */
   mutate: <T>(work: (repo: Repository) => Promise<T>) => Promise<T>;
   /** Cached because nearly every screen needs them and they change rarely. */
   budgets: Budget[];
@@ -114,6 +146,12 @@ interface DataContextValue {
   profile: Profile | null;
   ready: boolean;
   /**
+   * The cached slices have been checked with the server this session. `ready`
+   * can come earlier, from what this device remembered — good enough to log an
+   * expense against, but not to seed an edit form that would save it back.
+   */
+  fresh: boolean;
+  /**
    * Set when the cached slices could not be filled, after the retries above
    * are spent. Distinct from `!ready`, which is also true while a load is in
    * flight — this one means it stopped, and something has to offer a way out.
@@ -129,12 +167,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const { user, initialising } = useAuth();
   const userId = user?.id ?? null;
 
+  const showToast = useToast();
+  const [offline, setOffline] = useState(false);
+
   // Rebuilt whenever the account changes. Every downstream `useQuery` lists
   // `repo` in its dependencies, so a new identity here refetches the lot.
-  const repo = useMemo(
-    () => (userId ? createSupabaseRepository(supabase, userId) : SIGNED_OUT_REPOSITORY),
-    [userId]
+  const { repo, server, outbox, cache } = useMemo(() => {
+    if (!userId) return { repo: SIGNED_OUT_REPOSITORY, server: null, outbox: null, cache: null };
+    const server = whileConnected(createSupabaseRepository(supabase, userId));
+    const outbox = new Outbox(userId);
+    const cache = new AnswerCache(userId);
+    const repo = withOffline(server, outbox, cache, (reached) => setOffline(!reached));
+    return { repo, server, outbox, cache };
+  }, [userId]);
+
+  const waiting = useSyncExternalStore(
+    outbox?.subscribe ?? noSubscription,
+    outbox?.entries ?? (() => NOTHING_WAITING),
+    () => NOTHING_WAITING
   );
+  const unsent = useMemo(() => waiting.filter((entry) => entry.kind === 'create'), [waiting]);
 
   const [revision, setRevision] = useState(0);
   const [budgets, setBudgets] = useState<Budget[]>([]);
@@ -157,6 +209,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
    */
   const [loadedFor, setLoadedFor] = useState<{ userId: string | null } | null>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
+  const [checkedFor, setCheckedFor] = useState<string | null>(null);
 
   // Settled *and* about the account that is signed in right now. Comparing the
   // two ids is what makes this go false the instant `userId` changes, with no
@@ -164,6 +217,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
   // account, it stays true right through `mutate`, so logging an expense
   // doesn't blank the screen.
   const ready = !initialising && loadedFor !== null && loadedFor.userId === userId;
+  const fresh = ready && checkedFor === userId;
+
+  const openedFor = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     // Signed out is a legitimate settled state, not a loading one: the sign-in
@@ -171,6 +227,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     // slices on the way through is what stops the previous account's budgets
     // flashing up behind the sign-in form.
     if (!userId) {
+      openedFor.current = null;
       setBudgets([]);
       setCategories([]);
       setGoals([]);
@@ -179,6 +236,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setLoadedFor({ userId: null });
       setLoadError(null);
       return;
+    }
+
+    // Open on what this device last saw, so the app is usable before the first
+    // reply — or without one. Skipped if setup wasn't finished back then, since
+    // Home would redirect on an answer that may no longer be true.
+    if (cache && openedFor.current !== userId) {
+      openedFor.current = userId;
+      const knownPreferences = cache.get<Preferences>('getPreferences', []);
+      const knownBudgets = cache.get<Budget[]>('listBudgets', []);
+      const knownCategories = cache.get<Category[]>('listCategories', []);
+      if (knownPreferences?.onboardingCompletedAt && knownBudgets && knownCategories) {
+        setBudgets(knownBudgets);
+        setCategories(knownCategories);
+        setGoals(cache.get<Goal[]>('listGoals', []) ?? []);
+        setPreferences(knownPreferences);
+        setProfile(cache.get<Profile>('getProfile', []) ?? null);
+        setLoadedFor({ userId });
+      }
     }
 
     for (let attempt = 1; ; attempt += 1) {
@@ -198,6 +273,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setPreferences(nextPreferences);
         setProfile(nextProfile);
         setLoadedFor({ userId });
+        setCheckedFor(userId);
         setLoadError(null);
         return;
       } catch (error) {
@@ -216,7 +292,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return;
       }
     }
-  }, [repo, userId]);
+  }, [repo, cache, userId]);
 
   useEffect(() => {
     // The initial read. `load` only calls setState after awaiting the database,
@@ -236,9 +312,146 @@ export function DataProvider({ children }: { children: ReactNode }) {
     void load();
   }, [load]);
 
+  const bump = useCallback(() => setRevision((current) => current + 1), []);
+
+  /** Send whatever is waiting, and re-read once the server has it. */
+  const send = useCallback(async () => {
+    if (!server || !outbox || knownOffline()) return;
+    if (await outbox.flush(server)) bump();
+  }, [server, outbox, bump]);
+
+  const logExpense = useCallback(
+    (input: ExpenseInput) => {
+      if (!outbox) throw new Error('logExpense() called while signed out');
+      const id = outbox.add(input);
+      bump();
+      void send();
+      return id;
+    },
+    [outbox, bump, send]
+  );
+
+  const undoExpense = useCallback(
+    (id: string) => {
+      outbox?.remove(id);
+      bump();
+      void send();
+    },
+    [outbox, bump, send]
+  );
+
+  const retryUnsent = useCallback(
+    (id: string) => {
+      outbox?.retry(id);
+      void send();
+    },
+    [outbox, send]
+  );
+
+  // Keep trying while something is waiting. A refused expense doesn't count: it
+  // needs the user, and would only be refused again.
+  const sendable = waiting.some((entry) => entry.kind === 'delete' || !entry.error);
+  useEffect(() => {
+    if (!sendable) return;
+    // Nothing is set until the server has answered, as with the first load above.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void send();
+    const timer = setInterval(() => void send(), RESEND_MS);
+    return () => clearInterval(timer);
+  }, [sendable, send]);
+
+  // Log recurring expenses that have come due, once per day the app is open.
+  const postedFor = useRef<string | null>(null);
+  const postDue = useCallback(async () => {
+    const key = `${userId}:${today()}`;
+    if (!server || postedFor.current === key || knownOffline()) return;
+    postedFor.current = key;
+    try {
+      const count = await server.postDueRecurring(today());
+      if (count > 0) {
+        bump();
+        showToast({
+          message: `Logged ${count} recurring ${count === 1 ? 'expense' : 'expenses'}.`,
+        });
+      }
+    } catch (error) {
+      // Tried again on the next return to the app.
+      postedFor.current = null;
+      console.warn('[budgetit] could not post recurring expenses', error);
+    }
+  }, [server, userId, bump, showToast]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (fresh) void postDue();
+  }, [fresh, postDue]);
+
+  // Keep this period's ledger on the device, whether or not Activity is ever
+  // opened. Offline it is the only copy there is, and every day, budget and
+  // category within it can be answered from it.
+  const { periodStartDay } = preferences;
+  useEffect(() => {
+    if (!fresh) return;
+    // After a pause, because logging bumps the revision twice in a row.
+    const timer = setTimeout(() => {
+      const { start: from, end: to } = periodRange(today(), periodStartDay);
+      void Promise.all([
+        repo.listExpenses({ from, to }),
+        repo.listIncomes({ from, to }),
+        repo.listContributions({ from, to }),
+      ]).catch(() => {
+        // Nobody is waiting on it. Activity reports its own failures.
+      });
+    }, LEDGER_COPY_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [repo, revision, fresh, periodStartDay]);
+
+  // Coming back to the app is when it is most likely to be wrong: purchases have
+  // been filed from the phone in the meantime, and it may be a different day.
+  const refreshedAt = useRef(0);
+  useEffect(() => {
+    if (!userId) return;
+    return onReturn(() => {
+      void send();
+      if (Date.now() - refreshedAt.current < REFRESH_GAP_MS) return;
+      refreshedAt.current = Date.now();
+      void postDue();
+      void load().then(bump);
+    });
+  }, [userId, send, postDue, load, bump]);
+
+  // A connection that comes back without the browser noticing, as it does when a
+  // weak signal improves, announces nothing. So while reads are failing, ask.
+  useEffect(() => {
+    if (!userId || !offline) return;
+    const timer = setInterval(() => {
+      if (!knownOffline()) void load().then(bump);
+    }, RESEND_MS);
+    return () => clearInterval(timer);
+  }, [userId, offline, load, bump]);
+
+  // Signing out takes the remembered figures with it. The outbox stays: those
+  // expenses exist nowhere else, and go out when the same person signs back in.
+  const lastCache = useRef<AnswerCache | null>(null);
+  useEffect(() => {
+    if (cache) lastCache.current = cache;
+    else if (!initialising) {
+      lastCache.current?.clear();
+      lastCache.current = null;
+    }
+  }, [cache, initialising]);
+
   const mutate = useCallback(
     async <T,>(work: (repo: Repository) => Promise<T>): Promise<T> => {
-      const result = await work(repo);
+      let result: T;
+      try {
+        result = await work(repo);
+      } catch (error) {
+        showToast({
+          message: error instanceof Error ? error.message : 'Something went wrong. Try again.',
+        });
+        throw error;
+      }
 
       // Reload the cached slices *before* resolving, so `await mutate(...)`
       // means "the write landed and this provider already reflects it".
@@ -253,16 +466,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       // Bumps the live queries, which own their own results and can refresh
       // independently of the cached slices above.
-      setRevision((current) => current + 1);
+      bump();
       return result;
     },
-    [repo, load]
+    [repo, load, bump, showToast]
   );
 
   const value = useMemo<DataContextValue>(
     () => ({
       repo,
       revision,
+      logExpense,
+      undoExpense,
+      unsent,
+      retryUnsent,
+      discardUnsent: undoExpense,
+      offline,
       mutate,
       budgets,
       categories,
@@ -270,12 +489,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
       preferences,
       profile,
       ready,
+      fresh,
       loadError,
       reload,
     }),
     [
       repo,
       revision,
+      logExpense,
+      undoExpense,
+      unsent,
+      retryUnsent,
+      offline,
       mutate,
       budgets,
       categories,
@@ -283,6 +508,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       preferences,
       profile,
       ready,
+      fresh,
       loadError,
       reload,
     ]

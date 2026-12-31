@@ -34,6 +34,7 @@ import 'react-native-url-polyfill/auto';
 import { createClient, processLock } from '@supabase/supabase-js';
 import { AppState, Platform } from 'react-native';
 
+import { whenOnline } from '@/lib/connection';
 import { sessionStorage } from '@/lib/session-storage';
 
 // Referenced as complete `process.env.EXPO_PUBLIC_*` expressions because Expo's
@@ -54,12 +55,60 @@ if (!supabaseUrl || !supabaseKey) {
   );
 }
 
+/**
+ * Where supabase-js keeps the session. This is its own default name, spelled out
+ * so that data/auth.tsx can read it — changing it would sign everybody out.
+ */
+export const SESSION_STORAGE_KEY = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+
+/** Where the user's iPhone sends purchases. See the automatic_logging migration. */
+export const LOG_PURCHASE_URL = `${supabaseUrl}/rest/v1/rpc/log_purchase`;
+export const LOG_PURCHASE_HEADERS = { apikey: supabaseKey };
+
+const REFRESH_ATTEMPTS = 5;
+
+/**
+ * Two corrections to how supabase-js behaves when a session expires offline.
+ *
+ * It gives up refreshing after half a minute and then refuses to try again for
+ * another whole one, even if the network has come back. So a refresh waits for
+ * the network instead of failing without it.
+ *
+ * And while it has no session it sends requests anyway, signed only with the
+ * public key. The server refuses those, which looks like the user lost access.
+ * Nothing in this app reads or writes data signed out, so they are stopped here
+ * and treated like any other request that didn't get through.
+ */
+const appFetch: typeof fetch = async (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+
+  if (url.startsWith(`${supabaseUrl}/rest/v1/`)) {
+    const authorization = new Headers(init?.headers).get('Authorization');
+    if (authorization === `Bearer ${supabaseKey}`) throw new TypeError('Failed to fetch: no session');
+    return fetch(input, init);
+  }
+
+  if (!url.includes('grant_type=refresh_token')) return fetch(input, init);
+  for (let attempt = 1; ; attempt += 1) {
+    await whenOnline();
+    try {
+      return await fetch(input, init);
+    } catch (error) {
+      // "Online" is often announced a moment before anything gets through.
+      if (attempt >= REFRESH_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+  }
+};
+
 export const supabase = createClient(supabaseUrl, supabaseKey, {
+  global: { fetch: appFetch },
   auth: {
     // Undefined on web, where supabase-js falls back to `window.localStorage`.
     storage: sessionStorage,
     autoRefreshToken: true,
     persistSession: true,
+    storageKey: SESSION_STORAGE_KEY,
     // There is no OAuth callback to parse out of a URL — email and password
     // only. Leaving this on would make the client inspect deep links it has no
     // business touching.

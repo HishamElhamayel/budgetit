@@ -28,12 +28,19 @@ function inputDigits(currencyCode: string): number {
 
 /**
  * Parse user keypad input into minor units. Accepts "12", "12.5", "12.50",
- * "1,234.5" and returns null for anything that isn't a non-negative amount, or
- * that carries more decimals than the currency is written with — a yen amount
- * of "10.50" is not a rounding problem, it's a typo.
+ * "1,234.5" and "12,50", and returns null for anything that isn't a positive
+ * amount, or that carries more decimals than the currency is written with — a
+ * yen amount of "10.50" is not a rounding problem, it's a typo.
+ *
+ * Much of the world types a decimal comma, and an iPhone set to one of those
+ * regions offers no other key. So a comma counts as the decimal point unless it
+ * is plainly grouping thousands: three digits after it, or a dot further on.
  */
 export function parseAmountToMinor(input: string, currencyCode: string): number | null {
-  const cleaned = input.replace(/[,\s]/g, '');
+  let cleaned = toPlainDigits(input).replace(/\s/g, '');
+  const grouped = /^\d{1,3}(,\d{3})+(\.\d*)?$/;
+  if (grouped.test(cleaned)) cleaned = cleaned.replace(/,/g, '');
+  else if (!cleaned.includes('.')) cleaned = cleaned.replace(',', '.');
   if (cleaned === '' || !/^\d*\.?\d*$/.test(cleaned)) return null;
 
   const [whole, fraction = ''] = cleaned.split('.');
@@ -42,6 +49,20 @@ export function parseAmountToMinor(input: string, currencyCode: string): number 
   const minor = Number(whole || '0') * 100 + Number(fraction.padEnd(2, '0') || '0');
   if (!Number.isFinite(minor) || minor <= 0) return null;
   return Math.round(minor);
+}
+
+/** Arabic and Persian digits and separators, as an Arabic keypad types them. */
+function toPlainDigits(input: string): string {
+  return input
+    .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/\u066b/g, '.')
+    .replace(/\u066c/g, ',');
+}
+
+/** The mark a currency is written with, e.g. "$" or "EGP". */
+export function currencySymbol(currencyCode: string): string {
+  return formatMoney(0, currencyCode).replace(/[\p{N}.,\s]/gu, '') || currencyCode;
 }
 
 export function formatMoney(

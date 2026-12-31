@@ -4,29 +4,31 @@
  * Every screen talks to this interface and nothing else — no screen imports the
  * Supabase client directly. That boundary is what let the original SQLite
  * implementation be swapped for `supabase-repository.ts` without a single
- * screen changing, and it is what would let an offline-first implementation
- * (writing locally first, syncing in the background) slot in later as a third.
- * Resist the urge to leak query builders or row shapes past this boundary.
+ * screen changing, and what let `offline-repository.ts` wrap it to keep the app
+ * working without a connection. Resist the urge to leak query builders or row shapes past this boundary.
  */
 
 import type {
   Budget,
   BudgetCycle,
   BudgetProgress,
+  CapturedPurchase,
   Category,
   CategoryTotal,
   ContributionDetail,
   ContributionDirection,
-  Expense,
   ExpenseDetail,
   Goal,
   GoalContribution,
   GoalProgress,
+  HistoryEntry,
   Income,
   IncomeDetail,
+  LoggingKey,
   MonthFlow,
   Preferences,
   Profile,
+  RecurringExpense,
 } from '@/db/types';
 
 export interface ExpenseQuery {
@@ -61,6 +63,23 @@ export interface ExpenseInput {
   amountMinor: number;
   description: string | null;
   spentOn: string;
+}
+
+/** An expense with the identity it was given when the user logged it. */
+export interface NewExpense {
+  id: string;
+  createdAt: string;
+  input: ExpenseInput;
+}
+
+export interface RecurringInput {
+  budgetId: string;
+  categoryId: string | null;
+  amountMinor: number;
+  description: string | null;
+  cycle: BudgetCycle;
+  /** The first day it is due. Its day of the month is the one it keeps. */
+  nextOn: string;
 }
 
 export interface IncomeInput {
@@ -145,7 +164,12 @@ export interface Repository {
 
   getExpense(id: string): Promise<ExpenseDetail | null>;
   listExpenses(query: ExpenseQuery): Promise<ExpenseDetail[]>;
-  createExpense(input: ExpenseInput): Promise<Expense>;
+  /**
+   * Store an expense. Safe to repeat: one already stored under this id is left
+   * alone. Screens don't call this — they use `logExpense` from the store, which
+   * returns at once and sends in the background.
+   */
+  createExpense(expense: NewExpense): Promise<void>;
   updateExpense(id: string, input: Partial<ExpenseInput>): Promise<void>;
   deleteExpense(id: string): Promise<void>;
 
@@ -198,11 +222,35 @@ export interface Repository {
   dailyTotals(query: ExpenseQuery): Promise<{ dayKey: string; totalMinor: number }[]>;
 
   /**
-   * The category last used in this budget — the default that saves the user a
-   * tap on the second field, which is the one they don't have a ready answer
-   * for. Null when the budget has no categorised history.
+   * The last few hundred expenses in the order they were logged, newest first.
+   * Everything the app guesses on the user's behalf is worked out from these —
+   * see src/lib/suggestions.ts.
    */
-  lastCategoryForBudget(budgetId: string): Promise<string | null>;
+  entryHistory(): Promise<HistoryEntry[]>;
+
+  /** Purchases the phone reported that still need a category, newest first. */
+  pendingPurchases(): Promise<CapturedPurchase[]>;
+  /** Expenses that were filed without being asked about, newest first. */
+  autoFiledExpenses(limit: number): Promise<ExpenseDetail[]>;
+  /** Turn a waiting purchase into an expense and remember how it was filed. */
+  filePurchase(purchaseId: string, expenseId: string, input: ExpenseInput): Promise<void>;
+  /** Undo {@link Repository.filePurchase}. */
+  unfilePurchase(purchaseId: string): Promise<void>;
+  dismissPurchase(purchaseId: string): Promise<void>;
+  /** Undo {@link Repository.dismissPurchase}. */
+  restorePurchase(purchaseId: string): Promise<void>;
+
+  getLoggingKey(): Promise<LoggingKey | null>;
+  /** Make a key, replacing any existing one. The only time it can be read. */
+  createLoggingKey(timeZone: string): Promise<string>;
+  deleteLoggingKey(): Promise<void>;
+
+  listRecurring(): Promise<RecurringExpense[]>;
+  createRecurring(input: RecurringInput): Promise<void>;
+  updateRecurring(id: string, input: RecurringInput): Promise<void>;
+  deleteRecurring(id: string): Promise<void>;
+  /** Log every recurring expense due by this day. Resolves to how many. */
+  postDueRecurring(day: string): Promise<number>;
 
   daySummary(dayKey: string): Promise<DaySummary>;
 
